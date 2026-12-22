@@ -8,7 +8,7 @@ def desktop(source=None):
     from tkinter import filedialog,messagebox,ttk
     import json,threading,queue,contextlib
     import rigexport,layerport
-    root=tk.Tk();root.title("LayerPort  0.3");root.configure(bg='#15191f')
+    root=tk.Tk();root.title("LayerPort  0.3.1");root.configure(bg='#15191f')
     root.resizable(True,False);root.minsize(590,420)
     root.columnconfigure(0,weight=1)
     base=tk.Frame(root,bg='#15191f',padx=26,pady=22)
@@ -17,7 +17,7 @@ def desktop(source=None):
         return tk.Label(base,text=text,font=('Segoe UI',size,'bold' if bold else 'normal'),
                         anchor='w',bg='#15191f',fg=fg,justify='left',bd=0)
     label('LayerPort',22,'#f0f5fc',True).grid(row=0,column=0,sticky='w')
-    label('0.3   /   WINDOWS',9,'#89d3c2',True).grid(row=0,column=1,sticky='e')
+    label('0.3.1   /   WINDOWS',9,'#89d3c2',True).grid(row=0,column=1,sticky='e')
     label('Export a classic Inochi2D model to VTube Studio or Photoshop.').grid(row=1,columnspan=2,sticky='w',pady=(3,18))
     src=tk.StringVar(value=str(source or ''));out=tk.StringVar();cfg=tk.StringVar()
     def pick_src():

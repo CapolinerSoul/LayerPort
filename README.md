@@ -1,4 +1,4 @@
-# LayerPort 0.3
+# LayerPort 0.3.1
 
 [Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
 
@@ -29,6 +29,20 @@ Puppetstring handles the pad device, toggle state, velocity and hold behavior. T
 The importer reads ratio bindings, handles axis conversion and evaluates a limited arithmetic subset of Session expressions. Supported operations include BLEND, time, local variables, conditionals, comparison, basic arithmetic, min, max, clamp and several trig functions. The bridge uses its own expression parser. It does not execute Lua or load arbitrary plugin scripts. Unsupported bindings are skipped. Linear, one-shot, tracking-triggered clips can drive mapped axes. Other animation modes, timing, smoothing and mixed inputs may differ.
 
 For a standalone VTube Studio setup, select the regular **VTube Studio rig** export. A linked export also saves the initial native settings as `LayerPort-native.json`. Back up your current settings and close VTube Studio before restoring those settings over the model’s `.vtube.json`. This restores the initial mappings and can reset later model adjustments.
+
+### Check a local API connection
+
+If a different app owns `127.0.0.1:8001`, it may return HTTP 403 before VTube Studio can show the plugin dialog. LayerPort checks the VTube Studio API state before requesting authorization. In automatic mode it tries `127.0.0.1` and then `127.0.0.2` on the selected port. Both destinations are local. This does not change your VMC sender address.
+
+Run a connection check without requesting plugin access or binding the VMC port.
+
+    LayerPort.exe --bridge "Linked Avatar\LayerPort-bridge.json" --check-api
+
+To select the second loopback address explicitly, use the following command.
+
+    LayerPort.exe --bridge "Linked Avatar\LayerPort-bridge.json" --api-host 127.0.0.2 --api-port 8001
+
+If neither address works, check Start API and make sure the port matches VTube Studio. Authorize LayerPort in the app yourself.
 
 ## What transfers
 

@@ -6,7 +6,7 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from generic import fixture,u
 from bindings import Engine
 from sessionmath import Expression
-from bridge import parse_osc,open_input,Client,connect,pump,load_config
+from bridge import parse_osc,open_input,Client,connect,pump,load_config,find_api
 from websockets.sync.server import serve
 
 def osc(s):
@@ -51,7 +51,8 @@ def check(directory,command):
     def handler(ws):
         for raw in ws:
             doc=json.loads(raw);kind=doc['messageType'][:-7];d=doc['data'];calls.append(kind)
-            if kind=='AuthenticationToken':reply=dict(authenticationToken=token)
+            if kind=='APIState':reply=dict(active=True,vTubeStudioVersion='test')
+            elif kind=='AuthenticationToken':reply=dict(authenticationToken=token)
             elif kind=='Authentication':reply=dict(authenticated=d['authenticationToken']==token)
             elif kind=='CurrentModel':reply=dict(modelLoaded=True,live2DModelName=cfg['model'])
             elif kind=='ParameterCreation':made.append(d['parameterName']);reply={'parameterName':made[-1]}
@@ -62,8 +63,10 @@ def check(directory,command):
         port=host.socket.getsockname()[1]
         thread=threading.Thread(target=host.serve_forever,daemon=True);thread.start()
         try:
-            with connect('ws://127.0.0.1:'+str(port),proxy=None) as ws:
-                api=Client(ws);temp=directory/'local-test-token'
+            api=find_api(port)
+            with api.sock:
+                assert api.host=='127.0.0.1' and calls==['APIState']
+                temp=directory/'local-test-token'
                 api.login(temp);api.login(temp)
                 assert calls.count('AuthenticationToken')==1
                 assert not api.matches(dict(cfg,modelID='mismatched-id'))
@@ -73,6 +76,19 @@ def check(directory,command):
     assert len(made)==2 and len(received)==2
     data={x['id']:x['value']for x in received[0]}
     assert data['LPParamFade']==1 and abs(data['LPParamCometTailX']-.4)<.0001
+    # Reproduce a different service taking the primary loopback address.
+    def deny(conn,request):
+        return conn.respond(403,'Other local app')
+    with serve(handler,'127.0.0.2',0) as vts:
+        alt=vts.socket.getsockname()[1]
+        with serve(handler,'127.0.0.1',alt,process_request=deny) as other:
+            for srv in (other,vts):threading.Thread(target=srv.serve_forever,daemon=True).start()
+            calls.clear()
+            try:
+                app=find_api(alt)
+                with app.sock:
+                    assert app.host=='127.0.0.2' and calls==['APIState']
+            finally:other.shutdown();vts.shutdown()
     print('Session import, privacy, OSC, expression safety and mock WebSocket host passed.')
 if __name__=='__main__':
     command=[sys.argv[1]] if len(sys.argv)>1 else [sys.executable,str(Path(__file__).resolve().parents[1]/'app.py')]

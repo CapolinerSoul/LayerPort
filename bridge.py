@@ -3,7 +3,7 @@ from pathlib import Path
 import socket,struct,sys,time,json,math,os,secrets,argparse
 from bindings import Engine,varname
 from websockets.sync.client import connect
-from websockets.exceptions import ConnectionClosed
+from websockets.exceptions import ConnectionClosed,InvalidHandshake,InvalidStatus
 
 IDENTITY=dict(pluginName='LayerPort Bridge',pluginDeveloper='CapolinerSoul')
 API='VTubeStudioPublicAPI'
@@ -57,6 +57,7 @@ class Client:
             if left<=0:raise TimeoutError('VTube Studio timed out')
             msg=json.loads(self.sock.recv(timeout=left))
             if msg.get('requestID')!=req:continue
+            if msg.get('apiName')!=API:raise ValueError('Unexpected WebSocket service')
             if msg.get('messageType')=='APIError':
                 raise RuntimeError('VTube Studio rejected '+kind+' (API error '+str(msg['data'].get('errorID'))+').')
             if msg.get('messageType')!=kind+'Response':raise RuntimeError('Unexpected reply to '+kind)
@@ -130,34 +131,66 @@ def pump(api,cfg,udp,limit=None):
         time.sleep(max(.002,1/40-(time.monotonic()-now)))
     return sent
 
-def run(path,api_port=8001,state=None):
+def find_api(port,host='auto'):
+    # A service with a loopback-only bind can shadow VTS's wildcard listener.
+    # Only try local IPv4 loopback destinations.
+    targets=('127.0.0.1','127.0.0.2') if host=='auto' else (host,)
+    failures=[]
+    for addr in targets:
+        if addr not in ('127.0.0.1','127.0.0.2'):raise ValueError('Only loopback is supported')
+        ws=None
+        try:
+            ws=connect('ws://%s:%d'%(addr,port),proxy=None,open_timeout=3,close_timeout=1,
+                       max_size=2**20,compression=None)
+            api=Client(ws)
+            state=api.call('APIState',timeout=3)
+            if state.get('active') is not True or not state.get('vTubeStudioVersion'):
+                raise ValueError('Unexpected API state')
+            api.host=addr
+            api.version=state['vTubeStudioVersion']
+            return api
+        except (InvalidHandshake,OSError,ConnectionClosed,TimeoutError,RuntimeError,ValueError,TypeError,AttributeError)as exc:
+            if ws is not None:ws.close()
+            reason='HTTP '+str(exc.response.status_code) if isinstance(exc,InvalidStatus) else type(exc).__name__
+            failures.append('%s:%d (%s)'%(addr,port,reason))
+    raise ConnectionError('No active VTube Studio API at '+', '.join(failures))
+
+def run(path,api_port=8001,state=None,api_host='auto',check=False):
     cfg=load_config(path)
     # Store consent outside model exports. Never include this file when sharing a build.
     home=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
     tokenfile=(state or home/'.layerport-private')/('consent-%s.txt'%api_port)
-    print('LayerPort Bridge 0.3   |   '+cfg['model'],flush=True)
+    print('LayerPort Bridge 0.3.1   |   '+cfg['model'],flush=True)
     for p in cfg['pads']:
         print('Note %s   %s   %s  %s'%(p['note'],p['channel'],p['mode'],p['value'] if p['linked'] else '(not linked)'))
     if not 1024<=api_port<=65535:raise ValueError('Invalid API port')
+    if check:
+        api=find_api(api_port,api_host)
+        with api.sock:
+            print('VTube Studio %s verified at %s:%s.'%(api.version,api.host,api_port),flush=True)
+        return 0
     with open_input(cfg['port']) as udp:
         print('Open VTube Studio with Start API enabled. Keep this window open. Ctrl+C stops the bridge.',flush=True)
         waiting=False
         while True:
             try:
-                with connect('ws://127.0.0.1:'+str(api_port),proxy=None,open_timeout=4,close_timeout=1,
-                             max_size=2**20,compression=None)as ws:
-                    api=Client(ws);api.login(tokenfile);waiting=False
+                api=find_api(api_port,api_host)
+                with api.sock:
+                    print('VTube Studio %s verified at %s:%s.'%(api.version,api.host,api_port),flush=True)
+                    api.login(tokenfile);waiting=False
                     pump(api,cfg,udp)
-            except (ConnectionError,ConnectionClosed,TimeoutError):
-                if not waiting:print('Waiting for the local VTube Studio API...',flush=True)
+            except (ConnectionError,ConnectionClosed,TimeoutError) as exc:
+                if not waiting:print('Waiting for VTube Studio. Check Start API and port.',str(exc),flush=True)
                 waiting=True;time.sleep(2)
 
 def main(args):
     ap=argparse.ArgumentParser(description='Connect a LayerPort profile to local Puppetstring and VTube Studio.')
     ap.add_argument('profile',type=Path);ap.add_argument('--api-port',type=int,default=8001)
     ap.add_argument('--state',type=Path,help='Private local folder for VTS consent')
+    ap.add_argument('--api-host',choices=('auto','127.0.0.1','127.0.0.2'),default='auto',help='Local VTube Studio address')
+    ap.add_argument('--check-api',action='store_true',help='Verify the VTS API without login or MIDI capture and exit')
     a=ap.parse_args(args)
-    try:run(a.profile,a.api_port,a.state)
+    try:return run(a.profile,a.api_port,a.state,a.api_host,a.check_api)
     except KeyboardInterrupt:return 0
     except Exception as exc:
         print('Bridge stopped:',exc,flush=True)
