@@ -1,0 +1,31 @@
+{
+  "axes": {
+    "Look X": {
+      "id": "ParamAngleX",
+      "range": [
+        -30,
+        30
+      ]
+    },
+    "Look Y": {
+      "id": "ParamAngleY",
+      "range": [
+        -30,
+        30
+      ],
+      "reverse": true
+    },
+    "Speech": {
+      "id": "ParamMouthOpenY",
+      "range": [
+        0,
+        1
+      ]
+    }
+  },
+  "expressions": {
+    "Outfit": 1,
+    "Hide item": false
+  },
+  "straightAlpha": false
+}

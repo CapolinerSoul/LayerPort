@@ -1,0 +1,165 @@
+"""Puppetstring (loopback VMC) to VTube Studio public plugin API."""
+from pathlib import Path
+import socket,struct,sys,time,json,math,os,secrets,argparse
+from bindings import Engine,varname
+from websockets.sync.client import connect
+from websockets.exceptions import ConnectionClosed
+
+IDENTITY=dict(pluginName='LayerPort Bridge',pluginDeveloper='CapolinerSoul')
+API='VTubeStudioPublicAPI'
+NATIVE={'FaceAngleX','FaceAngleY','FaceAngleZ','EyeOpenLeft','EyeOpenRight','MouthOpen',
+        'MouthSmile','EyeRightX','EyeRightY','EyeLeftX','EyeLeftY','BrowLeftY','BrowRightY'}
+
+def parse_osc(blob,depth=0):
+    if depth>6 or len(blob)>65535:return
+    if blob.startswith(b'#bundle\0'):
+        pos=16
+        while pos+4<=len(blob):
+            size=struct.unpack_from('>I',blob,pos)[0];pos+=4
+            if size==0 or pos+size>len(blob):return
+            yield from parse_osc(blob[pos:pos+size],depth+1)
+            pos+=size
+        return
+    if not blob.startswith(b'/VMC/Ext/Blend/Val\0'):return
+    def string(pos):
+        end=blob.index(b'\0',pos)
+        return blob[pos:end].decode('utf-8'),(end+4)&~3
+    try:
+        _,pos=string(0);fmt,pos=string(pos)
+        if fmt not in (',sf',',sd',',si'):return
+        key,pos=string(pos);value=struct.unpack_from('>'+fmt[-1],blob,pos)[0]
+        if 0<len(key)<=130 and math.isfinite(value) and abs(value)<=1000000:
+            yield key,round(float(value),6)
+    except (ValueError,struct.error):return
+
+def open_input(port):
+    s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)
+    try:
+        if hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
+            s.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
+        s.setsockopt(socket.SOL_SOCKET,socket.SO_RCVBUF,1024*1024)
+        s.bind(('127.0.0.1',port));s.setblocking(False)
+    except OSError as ex:
+        s.close()
+        raise RuntimeError('Local UDP port %d unavailable. Close Session first, then try again.'%port) from ex
+    return s
+
+class Client:
+    def __init__(self,sock):
+        self.sock=sock
+    def call(self,kind,data=None,timeout=6):
+        req=secrets.token_hex(8)
+        self.sock.send(json.dumps(dict(apiName=API,apiVersion='1.0',requestID=req,
+                           messageType=kind+'Request',data=data or {}),allow_nan=False))
+        stop=time.monotonic()+timeout
+        while True:
+            left=stop-time.monotonic()
+            if left<=0:raise TimeoutError('VTube Studio timed out')
+            msg=json.loads(self.sock.recv(timeout=left))
+            if msg.get('requestID')!=req:continue
+            if msg.get('messageType')=='APIError':
+                raise RuntimeError('VTube Studio rejected '+kind+' (API error '+str(msg['data'].get('errorID'))+').')
+            if msg.get('messageType')!=kind+'Response':raise RuntimeError('Unexpected reply to '+kind)
+            return msg['data']
+    def login(self,tokenfile):
+        def auth(token):
+            return self.call('Authentication',dict(IDENTITY,authenticationToken=token)).get('authenticated')
+        if tokenfile.exists() and auth(tokenfile.read_text('utf8').strip()):return
+        print('Approve LayerPort Bridge in VTube Studio. Declining stops this run.',flush=True)
+        token=self.call('AuthenticationToken',IDENTITY,120)['authenticationToken']
+        if not auth(token):raise RuntimeError('Plugin authorization was refused.')
+        tokenfile.parent.mkdir(parents=True,exist_ok=True)
+        with os.fdopen(os.open(str(tokenfile),os.O_WRONLY|os.O_CREAT|os.O_TRUNC,0o600),'w') as f:f.write(token)
+    def matches(self,profile):
+        model=self.call('CurrentModel')
+        return (model.get('modelLoaded') and model.get('live2DModelName')==profile['model']
+                and (not profile.get('modelID') or model.get('modelID')==profile['modelID']))
+    def register(self,config):
+        for k,q in config['rules'].items():
+            if q['native']:continue
+            self.call('ParameterCreation',dict(parameterName=q['input'],explanation='LayerPort Session input for '+k,
+                min=q['low'],max=q['high'],defaultValue=q['neutral']))
+
+def load_config(path):
+    if path.stat().st_size>4000000:raise ValueError('Profile too large')
+    cfg=json.loads(path.read_text(encoding='utf-8-sig'))
+    if cfg.get('version')!=1 or not 1<=len(cfg['rules'])<=100:raise ValueError('Invalid LayerPort bridge profile')
+    if not 1024<=cfg['port']<=65535:raise ValueError('Choose an unprivileged VMC port')
+    for k,q in cfg['rules'].items():
+        if (q['input'] not in NATIVE if q['native'] else q['input']!=varname(k)):raise ValueError('Unknown plugin channel')
+        if not q['minimum']<q['maximum'] or not all(math.isfinite(q[x])and abs(q[x])<=1000000 for x in ('low','high','neutral')):
+            raise ValueError('Invalid signal range')
+    return cfg
+
+def pump(api,cfg,udp,limit=None):
+    engine=Engine(cfg);start=time.monotonic();next_check=0;attached=None;registered=False
+    signals={};last={};active=None;seen=set();sent=0;warnings=set();allowed=set(cfg['channels'])
+    face={k for k in allowed if k.lower().startswith(('pshead','ftmouth','psmascot','eyeblink','jawopen'))}
+    while limit is None or sent<limit:
+        now=time.monotonic()
+        if now>=next_check:
+            ok=api.matches(cfg)
+            if ok and not registered:
+                api.register(cfg);registered=True
+                print('Session inputs registered. Waiting for Puppetstring on port %s.'%cfg['port'],flush=True)
+            if attached!=ok:
+                print('Model connected.' if ok else 'Paused. Load '+cfg['model']+' in VTube Studio.',flush=True)
+                engine=Engine(cfg);signals.clear();last.clear();active=None
+            next_check=now+.25;attached=ok
+        now=time.monotonic()
+        for _ in range(2048):
+            try:data,_=udp.recvfrom(65535)
+            except (BlockingIOError,ConnectionResetError):break
+            for key,val in parse_osc(data):
+                if key in allowed:signals[key]=val;last[key]=now
+        for k in list(last):
+            if now-last[k]>1.0:del signals[k];del last[k]
+        if bool(signals)!=active and attached:
+            active=bool(signals)
+            print('Puppetstring data received.' if active else 'No input. Check Puppetstring and close Inochi Session.',flush=True)
+            if not active:engine=Engine(cfg)
+        if attached and signals:
+            values=list(engine.packet(signals,now-start))
+            detected=bool(face.intersection(signals))
+            if face and not detected:values=[q for q in values if q['id'] not in NATIVE]
+            msg=dict(mode='set',parameterValues=values)
+            if detected:msg['faceFound']=True
+            if values:api.call('InjectParameterData',msg);sent+=1
+            if engine.errors-warnings:
+                print('Using neutral for invalid math on',sorted(engine.errors-warnings));warnings.update(engine.errors)
+        time.sleep(max(.002,1/40-(time.monotonic()-now)))
+    return sent
+
+def run(path,api_port=8001,state=None):
+    cfg=load_config(path)
+    # Store consent outside model exports. Never include this file when sharing a build.
+    home=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
+    tokenfile=(state or home/'.layerport-private')/('consent-%s.txt'%api_port)
+    print('LayerPort Bridge 0.3   |   '+cfg['model'],flush=True)
+    for p in cfg['pads']:
+        print('Note %s   %s   %s  %s'%(p['note'],p['channel'],p['mode'],p['value'] if p['linked'] else '(not linked)'))
+    if not 1024<=api_port<=65535:raise ValueError('Invalid API port')
+    with open_input(cfg['port']) as udp:
+        print('Open VTube Studio with Start API enabled. Keep this window open. Ctrl+C stops the bridge.',flush=True)
+        waiting=False
+        while True:
+            try:
+                with connect('ws://127.0.0.1:'+str(api_port),proxy=None,open_timeout=4,close_timeout=1,
+                             max_size=2**20,compression=None)as ws:
+                    api=Client(ws);api.login(tokenfile);waiting=False
+                    pump(api,cfg,udp)
+            except (ConnectionError,ConnectionClosed,TimeoutError):
+                if not waiting:print('Waiting for the local VTube Studio API...',flush=True)
+                waiting=True;time.sleep(2)
+
+def main(args):
+    ap=argparse.ArgumentParser(description='Connect a LayerPort profile to local Puppetstring and VTube Studio.')
+    ap.add_argument('profile',type=Path);ap.add_argument('--api-port',type=int,default=8001)
+    ap.add_argument('--state',type=Path,help='Private local folder for VTS consent')
+    a=ap.parse_args(args)
+    try:run(a.profile,a.api_port,a.state)
+    except KeyboardInterrupt:return 0
+    except Exception as exc:
+        print('Bridge stopped:',exc,flush=True)
+        return 1
+    return 0

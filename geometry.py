@@ -1,0 +1,181 @@
+"""Lower sampled poses into keyform bands, visibility gates and fitted warp grids."""
+from collections import defaultdict
+import itertools,math
+from sampler import grid
+from engine import tris
+from controls import schema
+from mocwriter import Writer
+import numpy as np
+
+def ordered(a,ids,axes):
+    shape=[len(axes[i]['keys']) for i in ids][::-1]
+    a=a.reshape(*shape,*a.shape[1:])
+    for i,aid in enumerate(ids):
+        if axes[aid]['reverse']:a=np.flip(a,len(ids)-1-i)
+    return a.reshape(math.prod(shape),*a.shape[len(ids):])
+
+def gate(w,parent,axis,table,nearest,shared):
+    # Every multiplicative opacity term gets its own identity transform.
+    table=np.asarray(table,float)
+    if not axis: return parent
+    keys=[w.axes[i]['keys'] for i in axis]
+    table=table.reshape(*[len(k) for k in keys])
+    for j,aid in enumerate(axis):
+        if w.axes[aid]['reverse']:table=np.flip(table,j)
+    # Drop constant dimensions and encode nearest-neighbor switches with
+    # a very narrow transition at their actual midpoint.
+    axis=list(axis)
+    for d in reversed(range(len(axis))):
+        if np.ptp(table,axis=d).max()<1.e-6:
+            table=np.take(table,0,d);axis.pop(d);keys.pop(d)
+    if not axis:
+        if abs(float(table)-1.)<1.e-6:return parent
+        axis=[0];keys=[w.axes[0]['keys']];table=np.full(len(keys[0]),float(table))
+        nearest=False
+    if nearest:
+        for j,row in enumerate(keys):
+            k=[row[0]];which=[0]
+            for i,(a,b) in enumerate(zip(row,row[1:])):
+                if np.allclose(np.take(table,i,j),np.take(table,i+1,j)):continue
+                eps=min(.0022*(row[-1]-row[0]),(b-a)*.22)
+                k.extend([.5*(a+b)-eps,.5*(a+b)+eps]);which.extend([i,i+1])
+            k.append(row[-1]);which.append(len(row)-1)
+            keys[j]=k;table=np.take(table,which,j)
+    band=tuple(w.map(a,k)for a,k in zip(axis,keys))
+    alphas=tuple(np.clip(table.ravel(order='F'),0.,1.))
+    key=(parent,band,alphas)
+    if key not in shared:shared[key]=w.rotation(parent,band,[(a,0.,0.,0.,1.)for a in alphas])
+    return shared[key]
+
+def fit_grid(neutral,delta,ppu,detail=7):
+    # Solve a regularized bilinear displacement field. Keep the identity
+    # exact for neutral keys and extend the mean motion into unoccupied cells.
+    low=neutral.min(0);high=neutral.max(0)
+    span=np.maximum(high-low,4./ppu)
+    start=low-.075*span;span=span*1.15
+    nx,ny=np.clip(np.round(detail*span/np.max(span)),max(2,detail//2),detail).astype(int)
+    u=(neutral-start)/span*[nx,ny]
+    x,y=np.floor(u).astype(int).T;f,g=(u.T-[x,y])
+    i=y*(nx+1)+x;n=(nx+1)*(ny+1)
+    a=np.zeros((len(i),n))
+    for j,weight in [(0,(1-f)*(1-g)),(1,f*(1-g)),(nx+1,(1-f)*g),(nx+2,f*g)]:
+        a[np.arange(len(a)),i+j]=weight
+    corners=np.array([(p/nx,q/ny)for q in range(ny+1)for p in range(nx+1)])*span+start
+    mean=delta.mean(1,keepdims=True)
+    if abs(delta-mean).max()<.0005/ppu:
+        corners=np.array([[0,0],[1,0],[0,1],[1,1]])*span+start
+        return start,span,1,1,corners[None,:,:]+mean,0.
+    # Stabilize unobserved grid points using the local affine fit.
+    d=(delta-mean).transpose(1,0,2).reshape(len(i),-1)
+    basis=neutral-neutral.mean(0)
+    linear=np.linalg.lstsq(basis,d,rcond=.015)[0]
+    rem=d-basis@linear
+    prior=(corners-neutral.mean(0))@linear
+    lap=np.eye(n).reshape(ny+1,nx+1,n)
+    smooth=np.concatenate([np.diff(lap,axis=0).reshape(-1,n),np.diff(lap,axis=1).reshape(-1,n)])
+    field=np.linalg.solve(a.T@a+(.025 if detail==7 else .002)*(smooth.T@smooth)+np.eye(n)*.00012,a.T@rem)+prior
+    dev=(a@field-d).reshape(len(i),-1,2)
+    err=float(np.sqrt(np.mean(dev**2))*ppu)
+    forms=corners[None]+mean+field.reshape(n,-1,2).transpose(1,0,2)
+    if detail==7 and (err>.35 or np.max(abs(dev))*ppu>3.0):return fit_grid(neutral,delta,ppu,19)
+    return start,span,int(ny),int(nx),forms,err
+
+def compile_model(r,samples,texture,overrides,settings):
+    base,slices,grids=samples
+    axes,index=schema(r,overrides)
+    ids=list(base);byid={k:j for j,k in enumerate(ids)}
+    maxpos=np.maximum.reduce([np.max(np.abs(base[k][0]),0)for k in ids])
+    width,height=map(float,settings.get('canvas',np.ceil(maxpos*2.06)))
+    ppu=max(width,height)
+    if min(width,height)<=0:raise ValueError('Invalid canvas')
+    w=Writer(axes,[ppu,width/2,height/2,width,height])
+    shared={};affected=defaultdict(list);issues=[];errors=[];plan=[]
+    for name,param in r.params.items():
+        for q in param['bindings']:affected[q['node']].append((name,q))
+    def bindings(name):return [w.map(i,axes[i]['keys'])for i in index[name]]
+    # Integer draw-order ranks preserve small fractional depth differences.
+    depths={}
+    for k in ids:
+        ds={}
+        for u in r.lineage(k):
+            for name,q in affected[u]:
+                if q['param_name']=='zSort':
+                    z=np.asarray(q['values'],float).ravel(order='F')
+                    if np.ptp(z)>1.e-5:ds[name]=ds.get(name,0)+ordered(z,index[name],axes)
+        for name in ds:
+            a=ds[name].reshape([len(axes[i]['keys']) for i in index[name]],order='F')
+            for aid in index[name]:
+                keys=axes[aid]['keys'];d=axes[aid]['default']
+                j=np.clip(np.searchsorted(keys,d)-1,0,len(keys)-2);f=(d-keys[j])/(keys[j+1]-keys[j])
+                a=a[j]*(1-f)+a[j+1]*f
+            ds[name]-=float(a)
+        depths[k]=ds
+    zlist=sorted({round(base[k][1]+sum(z),5) for k in ids for z in itertools.product(*depths[k].values())})
+    def zvalue(z):return 100+round(850*(1-np.searchsorted(zlist,round(z,5))/max(1,len(zlist)-1)))
+    for k in ids:
+        n=r.nodes[k];v,z,oldalpha,_,_=base[k];v=v/ppu
+        alpha=n.get('opacity',1.)
+        parent=-1
+        for u in r.lineage(k)[::-1]:
+            if not r.nodes[u].get('enabled',True):alpha=0.
+            if u!=k and r.nodes[u]['type']=='Part':continue
+            for name,q in affected[u]:
+                if q['param_name']=='opacity':
+                    parent=gate(w,parent,index[name],q['values'],q.get('interpolate_mode')=='Nearest',shared)
+        changes={}
+        for name,arr in grids.items():
+            d=arr[:,slices[k],:].astype(float)/ppu-v
+            d[np.abs(d)<.0005/ppu]=0
+            if np.max(abs(d))>.015/ppu:changes[name]=ordered(d,index[name],axes)
+        exact=list(depths[k])
+        size=math.prod(len(grids[name]) for name in exact)
+        # Keep the strongest individual expression and the draw-order channels
+        # on the indexed mesh. Put independent movements on parent grids.
+        def priority(name):
+            ids1=[axes[i]['id']for i in index[name]]
+            strength=np.max(abs(changes[name]))*ppu
+            if any(uid.startswith('ParamBodyAngle') or uid=='ParamAngleZ' for uid in ids1):return -100
+            if 'ParamAngleX'in ids1:return -50
+            return strength
+        travel=any(priority(a)>max(250.,ppu*.085) for a in changes)
+        if travel:
+            for a in changes:
+                if a not in exact and axes[index[a][0]]['id']=='ParamAngleZ':
+                    exact.append(a);size*=len(grids[a])
+        budget=max(45,min(200,135000//max(len(v),1)))
+        for name in sorted(changes,key=priority,reverse=True):
+            if name in exact:continue
+            if priority(name)==-100 and len(changes)>1:continue
+            if priority(name)==-50 and exact:continue
+            if not exact or (size*len(grids[name])<=(max(500,budget) if travel else budget) and sum(len(index[a])for a in exact)+len(index[name])<=4):
+                exact.append(name);size*=len(grids[name])
+        if size*len(v)>4500000 or size>12000:raise ValueError('Excessive draw-order key combinations on '+str(k))
+        lo=np.zeros(2);span=np.ones(2)
+        def hierarchy(name):
+            uid=axes[index[name][0]]['id']
+            return 0 if 'BodyAngle'in uid else 1 if uid=='ParamAngleZ' else 2 if uid.startswith('ParamAngle') else 3
+        for name in sorted((t for t in changes if t not in exact),key=hierarchy):
+            low,scale,rows,cols,forms,err=fit_grid(v,changes[name],ppu)
+            parent=w.warp(parent,bindings(name),(forms-lo)/span,rows,cols)
+            lo,span=low,scale
+            if err>.15:errors.append([int(k),name,round(err,3)])
+        bands=[m for name in exact for m in bindings(name)]
+        forms=[]
+        for ix in itertools.product(*[range(len(grids[a])) for a in exact[::-1]]):
+            geom=v.copy();depth=z
+            for name,j in zip(exact,ix[::-1]):
+                if name in changes:geom+=changes[name][j]
+                if name in depths[k]:depth+=depths[k][name][j]
+            forms.append((alpha,zvalue(depth),(geom-lo)/span))
+        masks=n.get('masks',[])
+        neg={m.get('mode','Mask')!='Mask' for m in masks}
+        if len(neg)>1:raise ValueError('Mixed positive and inverted masks on '+str(k))
+        flag=4|(8 if True in neg else 0)
+        blend=n.get('blend_mode','Normal')
+        flag|={'Multiply':2,'Additive':1,'Add':1,'LinearDodge':1,'Screen':1,'HardLight':1}.get(blend,0)
+        if blend not in ('Normal','Multiply','Additive','Add'):issues.append([k,'Approximate blend',blend])
+        page,uv=texture[k]
+        w.drawable('Mesh'+str(k),parent,bands,forms,page,uv,tris(n),flag,[byid[m['source']]for m in masks])
+        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),direct=exact,warps=[a for a in changes if a not in exact]))
+    return w.encode(),axes,dict(canvas=[width,height],ppu=ppu,parts=plan,drawables=len(ids),parameters=len(axes),deformers=len(w.s[11]),
+        warpGrids=len(w.s[19]),keyforms=len(w.s[68]),approximations=issues,warpResiduals=sorted(errors,key=lambda x:-x[-1]))
