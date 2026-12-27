@@ -110,4 +110,8 @@ def sidecars(r,axes,textures,folder,name,settings,report):
          'Static material tints are baked. Dynamic tint, glow shaders and out-of-plane rotation are not reproduced.',
          'Simple pendulums and recognizable tracking channels are approximations. Session scripts and MIDI profiles stay in Inochi.',
          'Expression hotkeys have no physical shortcuts assigned. Avoid stacking conflicting gestures.'])
+    from audit_transfer import audit
+    report['propertyTransfer']=audit(r,axes,report)
+    if report['propertyTransfer']['nodeTypes'].get('Composite'):
+        report['limitations'].append('Composite groups are flattened in local order. Group blending, animated group order and overlapping translucent members can differ.')
     dump(folder/'LayerPort-report.json',report)

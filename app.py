@@ -8,7 +8,7 @@ def desktop(source=None):
     from tkinter import filedialog,messagebox,ttk
     import json,threading,queue,contextlib
     import rigexport,layerport
-    root=tk.Tk();root.title("LayerPort  0.3.1");root.configure(bg='#15191f')
+    root=tk.Tk();root.title("LayerPort  0.3.3");root.configure(bg='#15191f')
     root.resizable(True,False);root.minsize(590,420)
     root.columnconfigure(0,weight=1)
     base=tk.Frame(root,bg='#15191f',padx=26,pady=22)
@@ -17,7 +17,7 @@ def desktop(source=None):
         return tk.Label(base,text=text,font=('Segoe UI',size,'bold' if bold else 'normal'),
                         anchor='w',bg='#15191f',fg=fg,justify='left',bd=0)
     label('LayerPort',22,'#f0f5fc',True).grid(row=0,column=0,sticky='w')
-    label('0.3.1   /   WINDOWS',9,'#89d3c2',True).grid(row=0,column=1,sticky='e')
+    label('0.3.3   /   WINDOWS',9,'#89d3c2',True).grid(row=0,column=1,sticky='e')
     label('Export a classic Inochi2D model to VTube Studio or Photoshop.').grid(row=1,columnspan=2,sticky='w',pady=(3,18))
     src=tk.StringVar(value=str(source or ''));out=tk.StringVar();cfg=tk.StringVar()
     def pick_src():
@@ -103,17 +103,74 @@ def desktop(source=None):
     def close():
         if str(btn['state'])=='disabled':messagebox.showinfo('LayerPort','Please let the current export finish.');return
         root.destroy()
+    voice=tk.BooleanVar(value=False)
+    tk.Checkbutton(base,text='Mix VTube Studio microphone vowels and volume with camera tracking',
+        variable=voice,bg='#15191f',fg='#c1c9d5',selectcolor='#282f3b',activebackground='#15191f',
+        activeforeground='#ffffff').grid(row=12,columnspan=2,sticky='w',pady=(6,0))
     def bridge():
         x=filedialog.askopenfilename(title='Connect a LayerPort bridge profile',filetypes=[('LayerPort bridge','LayerPort-bridge.json')])
         if not x:return
         import subprocess
         command=[sys.executable]+([] if getattr(sys,'frozen',False) else [str(Path(__file__).resolve())])
-        subprocess.Popen(command+['--bridge',x],creationflags=getattr(subprocess,'CREATE_NEW_CONSOLE',0))
+        subprocess.Popen(command+['--connect',x]+(['--voice'] if voice.get() else []),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
     tk.Button(base,text='Connect Puppetstring to VTube Studio',command=bridge,relief='flat',bg='#343d4b',fg='white',cursor='hand2').grid(row=11,columnspan=2,sticky='ew',pady=(15,0),ipady=4)
     root.protocol('WM_DELETE_WINDOW',close);pump();root.mainloop()
     return 0
 
+def bridge_window(args):
+    import tkinter as tk
+    import contextlib,queue,threading
+    import bridge
+    root=tk.Tk()
+    root.title('LayerPort Bridge')
+    root.configure(bg='#15191f',padx=24,pady=20)
+    root.resizable(False,False)
+    def line(txt,color='#c1c9d5',size=10):
+        v=tk.StringVar(value=txt)
+        tk.Label(root,textvariable=v,anchor='w',justify='left',wraplength=440,
+                 font=('Segoe UI',size),fg=color,bg='#15191f').pack(fill='x',pady=4)
+        return v
+    line('LayerPort Bridge','#83e1c3',16)
+    line(Path(args[0]).parent.name if args else 'Choose a bridge profile','#ffffff',12)
+    state=line('Connecting to VTube Studio…')
+    voice='--voice' in args
+    mic=line('Voice mix on. Enable Advanced Lipsync in VTube Studio.' if voice else 'Camera tracking only')
+    line('Keep Puppetstring open and Inochi Session closed.','#98a9bc')
+    events=queue.Queue()
+    class Log:
+        def write(self,s):
+            if s.strip():events.put(s.strip())
+            return len(s)
+        def flush(self):pass
+    def worker():
+        with contextlib.redirect_stdout(Log()),contextlib.redirect_stderr(Log()):
+            try:bridge.main(args)
+            except Exception as ex:events.put('Bridge stopped. '+str(ex))
+        events.put(None)
+    def update():
+        while not events.empty():
+            msg=events.get()
+            if msg is None:
+                stop.configure(text='Close')
+                return
+            if msg.startswith(('LayerPort Bridge','Note ','Voice mix enabled')):continue
+            if 'lipsync input received' in msg:mic.set('Microphone lipsync received')
+            elif msg.startswith('Voice data unavailable'):mic.set(msg)
+            elif msg.startswith('Open VTube'):state.set('Waiting for VTube Studio. Enable Start API.')
+            else:state.set(msg)
+        root.after(100,update)
+    stop=tk.Button(root,text='Stop bridge',command=root.destroy,bg='#343d4b',fg='white',
+                   width=48,font=('Segoe UI',10),relief='flat',cursor='hand2',pady=5)
+    stop.pack(fill='x',pady=(15,0))
+    threading.Thread(target=worker,daemon=True).start()
+    root.after(100,update)
+    root.mainloop()
+    return 0
+
 def main():
+    if sys.stdout is None:sys.stdout=open(os.devnull,'w')
+    if sys.stderr is None:sys.stderr=open(os.devnull,'w')
+    if sys.argv[1:2]==['--connect']:return bridge_window(sys.argv[2:])
     if sys.argv[1:2]==['--bridge']:
         import bridge
         return bridge.main(sys.argv[2:])

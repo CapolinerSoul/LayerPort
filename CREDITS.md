@@ -10,7 +10,7 @@ LayerPort is an independent project by [CapolinerSoul](https://github.com/Capoli
 | [AR14.works, Puppetstring VTuber Tracking](https://store.steampowered.com/app/3081040/Puppetstring_VTuber_Tracking/) | Profile and blendshape compatibility. The user runs their own tracker. |
 | [Virtual Motion Capture Protocol contributors](https://protocol.vmc.info/english.html) and [Open Sound Control, CNMAT at UC Berkeley](https://opensoundcontrol.stanford.edu/spec-1_0.html) | VMC blendshape messages and OSC packets |
 | [Live2D Inc., Cubism parameter reference](https://docs.live2d.com/en/cubism-editor-manual/standard-parameter-list/) | Parameter IDs, conventional ranges and runtime compatibility testing |
-| [DenchiSoft, VTube Studio](https://github.com/DenchiSoft/VTubeStudio) and [plugin API](https://github.com/DenchiSoft/VTubeStudio/wiki/Plugins) | Local WebSocket protocol, installation, tracking and expressions |
+| [DenchiSoft, VTube Studio](https://github.com/DenchiSoft/VTubeStudio), [plugin API](https://github.com/DenchiSoft/VTubeStudio/wiki/Plugins) and [lipsync documentation](https://github.com/DenchiSoft/VTubeStudio/wiki/Lipsync) | Local WebSocket protocol, installation, tracking and expressions |
 | [AyagamiDev and documentation contributors](https://github.com/AyagamiDev/docs/blob/main/model/moc3_file_format.md) | Community MOC3 format and deformer reference |
 | [MangoLion and StretchyStudio contributors](https://github.com/MangoLion/stretchystudio/blob/master/docs/live2d-export/MOC3_FORMAT.md) | MOC3 storage layout, section alignment and counts |
 | [Ludentes and py-moc3 contributors](https://github.com/Ludentes/py-moc3) | Independent reference for typed section order |

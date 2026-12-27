@@ -1,8 +1,26 @@
-# LayerPort 0.3.1
+# LayerPort 0.3.3
 
 [Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
 
 LayerPort converts classic Inochi2D Creator and Session files into a rigged VTube Studio model or an editable PSD. It runs locally. The rig exporter is experimental. Keep your original INX for editing.
+
+## Choose a workflow
+
+| Goal | Export option | What you need |
+| --- | --- | --- |
+| Track a model with VTube Studio alone | VTube Studio rig | A classic INX or INP |
+| Keep Session controls, use MIDI or mix camera and voice | VTS rig + Session bindings | Embedded Session bindings and a running Puppetstring tracker |
+| Edit the artwork | Editable PSD | A classic INX or INP with embedded textures |
+
+Upgrading from 0.3.1 or earlier? Extract this release into a new folder. Existing bridge profiles can use voice mixing immediately. Export a new model folder for the lighting, movement and clipping changes. Keep your previous model until you have checked your mappings.
+
+## Check the conversion
+
+The rig exporter now groups composite members in local depth order. It translates simple ClipToLower stacks into masks, carries a composite blend onto normal children and recognizes single-axis eye movement from the bound translations. It also generates automatic breathing and body roll when the corresponding axes exist.
+
+Open LayerPort-report.json and look for propertyTransfer. Each source parameter lists its properties, interpolation, generated axes, driver and notes. Manual means the output is present without an automatic input. Unbound means the source supplied no bindings. The report also lists the artist and license fields supplied by the input model. Preserve attribution and follow the creator's terms when sharing an export.
+
+Composite effects, cubic transitions between keys, simultaneous controls and physics remain approximations. A successful load alone cannot verify the appearance of all poses.
 
 ## First export
 
@@ -21,8 +39,8 @@ For editable artwork, choose **Editable PSD**. The second PSD option also create
 2. Choose **VTS rig + Session bindings** in LayerPort. When prompted, pick Puppetstring’s `user-preferences.json` to include its active MIDI profile, or decline to use just the Session controls. A common location on Windows is `%APPDATA%\Puppetstring`.
 3. Review `LayerPort-report.json` for linked axes, notes, unlinked channels and skipped formulas. Install the exported folder. Treat the export as private. The bridge profile includes the mapped signal names, supported expressions and notes. It does not include the full preferences file.
 4. Start Puppetstring with the same profile. Direct its VMC output to the local machine, normally `127.0.0.1:39540`. Close Session if it uses the same port. Give Puppetstring access to the webcam. If another app holds the camera, stop that app’s camera tracking.
-5. Load your model in VTube Studio, enable **Start API** and leave its default port at 8001. Click **Connect Puppetstring to VTube Studio** in LayerPort, then select the exported `LayerPort-bridge.json`. Authorize **LayerPort Bridge** in VTube Studio and keep the console running. Reload the model once if its new custom inputs still appear in red.
-6. Test neutral, blinking, toggles and release states. Use Ctrl+C in the bridge console to stop it. Keep the private plugin consent file in `.layerport-private` on your computer. Revoke plugin access in VTube Studio if you no longer use the bridge.
+5. Load your model in VTube Studio, enable **Start API** and leave its default port at 8001. Click **Connect Puppetstring to VTube Studio** in LayerPort, then select the exported `LayerPort-bridge.json`. Authorize **LayerPort Bridge** in VTube Studio and keep the bridge window open. Reload the model once if its new custom inputs still appear in red.
+6. Test neutral, blinking, toggles and release states. Click **Stop bridge** when finished. Keep the private plugin consent file in `.layerport-private` on your computer. Revoke plugin access in VTube Studio if you no longer use the bridge.
 
 Puppetstring handles the pad device, toggle state, velocity and hold behavior. The bridge listens to the resulting local VMC blendshapes. It does not take exclusive control of your MIDI device, install a MIDI driver, or send keyboard shortcuts. Changing a pad in Puppetstring changes the outgoing signal. Re-export to update the note list and port. VTube Studio still requires a one-time approval for plugin access.
 
@@ -30,17 +48,25 @@ The importer reads ratio bindings, handles axis conversion and evaluates a limit
 
 For a standalone VTube Studio setup, select the regular **VTube Studio rig** export. A linked export also saves the initial native settings as `LayerPort-native.json`. Back up your current settings and close VTube Studio before restoring those settings over the model’s `.vtube.json`. This restores the initial mappings and can reset later model adjustments.
 
+### Mix microphone vowels with camera movement
+
+1. Select your microphone and calibrate [Advanced Lipsync](https://github.com/DenchiSoft/VTubeStudio/wiki/Lipsync) in VTube Studio. Check that the vowel meters move when you speak.
+2. In LayerPort, check **Mix VTube Studio microphone vowels and volume with camera tracking** before connecting the bridge. The status window shows when it receives lipsync input.
+3. Try sustained A, I, U, E and O sounds, then smile silently. Silence preserves the camera pose. If the mouth stays still, check the bridge status and the linked mouth axes in the report. A model without linked mouth controls needs those controls mapped in Session first.
+
+For a Windows shortcut, set the target to the full path of `LayerPort.exe` followed by `--connect "full path to the exported LayerPort-bridge.json" --voice`. Put quotation marks around paths with spaces. Keep shortcuts and bridge profiles private.
+
 ### Check a local API connection
 
 If a different app owns `127.0.0.1:8001`, it may return HTTP 403 before VTube Studio can show the plugin dialog. LayerPort checks the VTube Studio API state before requesting authorization. In automatic mode it tries `127.0.0.1` and then `127.0.0.2` on the selected port. Both destinations are local. This does not change your VMC sender address.
 
-Run a connection check without requesting plugin access or binding the VMC port.
+The Windows release runs without a console. For diagnostic text, run this command from the included source folder with the Python dependencies installed. This check does not request plugin access or bind the VMC port.
 
-    LayerPort.exe --bridge "Linked Avatar\LayerPort-bridge.json" --check-api
+    python app.py --bridge "Linked Avatar\LayerPort-bridge.json" --check-api
 
 To select the second loopback address explicitly, use the following command.
 
-    LayerPort.exe --bridge "Linked Avatar\LayerPort-bridge.json" --api-host 127.0.0.2 --api-port 8001
+    LayerPort.exe --connect "Linked Avatar\LayerPort-bridge.json" --api-host 127.0.0.2 --api-port 8001
 
 If neither address works, check Start API and make sure the port matches VTube Studio. Authorize LayerPort in the app yourself.
 
@@ -56,7 +82,7 @@ The main runtime files are .moc3, .model3.json, .cdi3.json and the texture pages
 - Pose combinations, interpolation between keys, extreme rotation and overlapping limbs can differ from Inochi. The report's warpResiduals give individual fitting errors in source pixels before other movements are applied. They do not guarantee final rendered alignment.
 - Hard light, emission, animated tints, stencil thresholds, out-of-plane rotation and advanced compositing are approximated or omitted. Static color tints are baked into texture pages. Mixed positive and inverted clipping on the same drawable stops the export.
 - Physics and camera mappings are estimates. The optional bridge transfers supported control logic. The regular export uses native tracking suggestions. Test each toggle separately. Avoid activating several incompatible gestures at once.
-- Large rigs can use several GB of memory. Keep the application running through texture packing and compilation. If export fails, check the console and try a new output name. A folder ending in .in-progress may contain incomplete data.
+- Large rigs can use several GB of memory. Keep the application running through texture packing and compilation. If export fails, read the error dialog and try a new output name. A folder ending in .in-progress may contain incomplete data.
 - Share the release archive or a clean build. Keep personal data separate. Generated packages contain your artwork and pose data. The report and optional cache can reveal project information.
 
 ## Command line
@@ -66,7 +92,7 @@ The main runtime files are .moc3, .model3.json, .cdi3.json and the texture pages
     LayerPort.exe "avatar.inx" "Avatar PSD.psd" --cubism --samples 2
     LayerPort.exe "avatar.inp" "Linked Avatar" --session
     LayerPort.exe "avatar.inp" "With Pads" --puppetstring "user-preferences.json"
-    LayerPort.exe --bridge "With Pads\LayerPort-bridge.json" --api-port 8001
+    LayerPort.exe --connect "With Pads\LayerPort-bridge.json" --api-port 8001
 
 The second argument for rig export is a new directory. For repeated tests of the same input, add --cache poses.npz to save the sampled mesh data locally. Use a fresh cache if the input changes. Existing destinations are protected.
 
@@ -97,6 +123,7 @@ Use 64-bit Python 3.11 in a new virtual environment on Windows. From the source 
 
     python -m pip install -r requirements.txt
     python build_windows.py
+    python tests/transfer_test.py
     python tests/session_test.py dist/LayerPort/LayerPort.exe
     python tests/generic.py dist/LayerPort/LayerPort.exe new-test-folder
     python smoke_test.py dist/LayerPort/LayerPort.exe
@@ -104,3 +131,11 @@ Use 64-bit Python 3.11 in a new virtual environment on Windows. From the source 
 The generic test constructs its own two-layer rig with a parent cage, custom XY motion, textures, a mask and opacity. Set VTSROOT to a separately installed VTube Studio directory to enable optional local numerical checks on Windows. No VTube Studio executable, Live2D SDK or character artwork is included.
 
 See [CREDITS.md](CREDITS.md), [REFERENCES.md](REFERENCES.md) and the licenses folder for format references and third-party notices. This independent prototype is unaffiliated with Inochi2D, Live2D or VTube Studio.
+
+## Lighting and animated reveals
+
+Hard Light is approximated with additive blending. LayerPort limits unmasked opacity to 0.18 and masked opacity to 0.64. Set `hardLightLimit` and `maskedHardLightLimit` in the optional settings JSON to tune these limits. A value of 1 restores the old behavior.
+
+For moving parts hidden until their final key with an earlier screen tint or emission pulse, LayerPort can fade the part into view with a short additive highlight. This approximation covers one-axis nearest switches with at least five keys. It leaves ordinary costume toggles alone. Use `"animatedReveals": false` to keep the exact switch timing. Check the approximations in LayerPort-report.json. Start with a fresh pose cache if these options change.
+
+The bridge uses numeric lipsync values supplied locally by VTube Studio. LayerPort does not record audio. The voice mix can drive linked `ParamMouthOpenY`, `ParamMouthForm` and `ParamMouthWidth` channels. It defers to an active `ParamCheekPuff`. This approximates vowel shapes using the controls available on the model.

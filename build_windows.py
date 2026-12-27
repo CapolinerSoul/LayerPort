@@ -2,7 +2,7 @@
 import subprocess,sys
 from pathlib import Path
 root=Path(__file__).resolve().parent
-cmd=[sys.executable,'-m','PyInstaller','--onedir','--console','--noupx','--name','LayerPort']
+cmd=[sys.executable,'-m','PyInstaller','--onedir','--windowed','--noupx','--name','LayerPort']
 for pkg in ('scipy','matplotlib','pytest','pandas','cv2','IPython','pygame','PyQt5','PyQt6'):
     cmd+=['--exclude-module',pkg]
 subprocess.run(cmd+['app.py'],cwd=root,check=True)

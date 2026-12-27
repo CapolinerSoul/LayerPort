@@ -92,7 +92,45 @@ def load_config(path):
             raise ValueError('Invalid signal range')
     return cfg
 
-def pump(api,cfg,udp,limit=None):
+
+VOICE_KEYS=('VoiceVolume','VoiceA','VoiceI','VoiceU','VoiceE','VoiceO')
+
+def read_voice(api):
+    data=api.call('InputParameterList')
+    return {p['name']:max(0.,min(1.,float(p['value'])))
+            for p in data.get('defaultParameters',[]) if p.get('name') in VOICE_KEYS
+            and isinstance(p.get('value'),(float,int)) and math.isfinite(p['value'])}
+
+def mix_voice(values,rules,voice):
+    """Modify only existing mouth inputs. The camera controls expression at rest."""
+    inputs={v['id']:v for v in values}
+    def channel(k):
+        return inputs.get(rules.get(k,{}).get('input'))
+    puff=channel('ParamCheekPuff')
+    if puff and puff['value']>.35:return
+    vowel=[voice.get(k,0.) for k in VOICE_KEYS[1:]]
+    loud=max(0.,min(1.,(voice.get('VoiceVolume',0.)-.035)*1.8))
+    strength=max(loud,max(vowel))
+    if strength<=.025:return
+    # Openness, width and form contributions from A, I, U, E and O.
+    shapes=((1.,.12,.08),(.30,.85,.32),(.32,-.90,-.20),(.55,.56,.24),(.76,-.72,-.18))
+    mass=sum(vowel)
+    opening,width,form=([sum(w*s[i] for w,s in zip(vowel,shapes))/mass for i in range(3)]
+                        if mass>.025 else (.7,0.,0.))
+    for key,target in [('ParamMouthOpenY',opening),('ParamMouthWidth',width),('ParamMouthForm',form)]:
+        row=channel(key)
+        if row is None:continue
+        rule=rules[key]
+        lo,hi,zero=rule['low'],rule['high'],rule['neutral']
+        if key=='ParamMouthOpenY':
+            row['value']=max(row['value'],zero+(hi-zero)*target*strength)
+        elif mass>.025:
+            aim=zero+target*((hi-zero) if target>0 else (zero-lo))
+            weight=min(1.,mass)*(.74 if key=='ParamMouthWidth' else .35)
+            row['value']+=(aim-row['value'])*weight
+
+def pump(api,cfg,udp,limit=None,voice=False):
+    next_voice=0.;levels={};announced=False
     engine=Engine(cfg);start=time.monotonic();next_check=0;attached=None;registered=False
     signals={};last={};active=None;seen=set();sent=0;warnings=set();allowed=set(cfg['channels'])
     face={k for k in allowed if k.lower().startswith(('pshead','ftmouth','psmascot','eyeblink','jawopen'))}
@@ -105,7 +143,7 @@ def pump(api,cfg,udp,limit=None):
                 print('Session inputs registered. Waiting for Puppetstring on port %s.'%cfg['port'],flush=True)
             if attached!=ok:
                 print('Model connected.' if ok else 'Paused. Load '+cfg['model']+' in VTube Studio.',flush=True)
-                engine=Engine(cfg);signals.clear();last.clear();active=None
+                levels={};next_voice=0.;engine=Engine(cfg);signals.clear();last.clear();active=None
             next_check=now+.25;attached=ok
         now=time.monotonic()
         for _ in range(2048):
@@ -123,6 +161,17 @@ def pump(api,cfg,udp,limit=None):
             values=list(engine.packet(signals,now-start))
             detected=bool(face.intersection(signals))
             if face and not detected:values=[q for q in values if q['id'] not in NATIVE]
+            if voice:
+                if now>=next_voice:
+                    next_voice=now+.05
+                    try:levels=read_voice(api)
+                    except RuntimeError:
+                        print('Voice data unavailable. Continuing camera tracking.',flush=True)
+                        levels={};next_voice=now+5.
+                    if not announced and any(x>.04 for x in levels.values()):
+                        print('VTube Studio lipsync input received.',flush=True)
+                        announced=True
+                mix_voice(values,cfg['rules'],levels)
             msg=dict(mode='set',parameterValues=values)
             if detected:msg['faceFound']=True
             if values:api.call('InjectParameterData',msg);sent+=1
@@ -155,12 +204,12 @@ def find_api(port,host='auto'):
             failures.append('%s:%d (%s)'%(addr,port,reason))
     raise ConnectionError('No active VTube Studio API at '+', '.join(failures))
 
-def run(path,api_port=8001,state=None,api_host='auto',check=False):
+def run(path,api_port=8001,state=None,api_host='auto',check=False,voice=False):
     cfg=load_config(path)
     # Store consent outside model exports. Never include this file when sharing a build.
     home=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
     tokenfile=(state or home/'.layerport-private')/('consent-%s.txt'%api_port)
-    print('LayerPort Bridge 0.3.1   |   '+cfg['model'],flush=True)
+    print('LayerPort Bridge 0.3.3   |   '+cfg['model'],flush=True)
     for p in cfg['pads']:
         print('Note %s   %s   %s  %s'%(p['note'],p['channel'],p['mode'],p['value'] if p['linked'] else '(not linked)'))
     if not 1024<=api_port<=65535:raise ValueError('Invalid API port')
@@ -169,6 +218,7 @@ def run(path,api_port=8001,state=None,api_host='auto',check=False):
         with api.sock:
             print('VTube Studio %s verified at %s:%s.'%(api.version,api.host,api_port),flush=True)
         return 0
+    if voice:print('Voice mix enabled. Turn on Advanced Lipsync in VTube Studio.',flush=True)
     with open_input(cfg['port']) as udp:
         print('Open VTube Studio with Start API enabled. Keep this window open. Ctrl+C stops the bridge.',flush=True)
         waiting=False
@@ -178,7 +228,7 @@ def run(path,api_port=8001,state=None,api_host='auto',check=False):
                 with api.sock:
                     print('VTube Studio %s verified at %s:%s.'%(api.version,api.host,api_port),flush=True)
                     api.login(tokenfile);waiting=False
-                    pump(api,cfg,udp)
+                    pump(api,cfg,udp,voice=voice)
             except (ConnectionError,ConnectionClosed,TimeoutError) as exc:
                 if not waiting:print('Waiting for VTube Studio. Check Start API and port.',str(exc),flush=True)
                 waiting=True;time.sleep(2)
@@ -189,8 +239,9 @@ def main(args):
     ap.add_argument('--state',type=Path,help='Private local folder for VTS consent')
     ap.add_argument('--api-host',choices=('auto','127.0.0.1','127.0.0.2'),default='auto',help='Local VTube Studio address')
     ap.add_argument('--check-api',action='store_true',help='Verify the VTS API without login or MIDI capture and exit')
+    ap.add_argument('--voice',action='store_true',help='Blend VTube Studio microphone lipsync with Puppetstring')
     a=ap.parse_args(args)
-    try:return run(a.profile,a.api_port,a.state,a.api_host,a.check_api)
+    try:return run(a.profile,a.api_port,a.state,a.api_host,a.check_api,a.voice)
     except KeyboardInterrupt:return 0
     except Exception as exc:
         print('Bridge stopped:',exc,flush=True)

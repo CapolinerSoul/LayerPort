@@ -4,6 +4,7 @@ import itertools,math
 from sampler import grid
 from engine import tris
 from controls import schema
+from materials import Stack,light_limit
 from mocwriter import Writer
 import numpy as np
 
@@ -73,7 +74,7 @@ def fit_grid(neutral,delta,ppu,detail=7):
     prior=(corners-neutral.mean(0))@linear
     lap=np.eye(n).reshape(ny+1,nx+1,n)
     smooth=np.concatenate([np.diff(lap,axis=0).reshape(-1,n),np.diff(lap,axis=1).reshape(-1,n)])
-    field=np.linalg.solve(a.T@a+(.025 if detail==7 else .002)*(smooth.T@smooth)+np.eye(n)*.00012,a.T@rem)+prior
+    field=np.linalg.solve(a.T@a+(.025 if detail==7 else .002 if detail==19 else .00004)*(smooth.T@smooth)+np.eye(n)*.00012,a.T@rem)+prior
     dev=(a@field-d).reshape(len(i),-1,2)
     err=float(np.sqrt(np.mean(dev**2))*ppu)
     forms=corners[None]+mean+field.reshape(n,-1,2).transpose(1,0,2)
@@ -110,11 +111,16 @@ def compile_model(r,samples,texture,overrides,settings):
                 a=a[j]*(1-f)+a[j+1]*f
             ds[name]-=float(a)
         depths[k]=ds
-    zlist=sorted({round(base[k][1]+sum(z),5) for k in ids for z in itertools.product(*depths[k].values())})
-    def zvalue(z):return 100+round(850*(1-np.searchsorted(zlist,round(z,5))/max(1,len(zlist)-1)))
+    stack=Stack(r,base)
+    stack.prepare((k,base[k][1]+sum(z)) for k in ids for z in itertools.product(*depths[k].values()))
+    issues.extend(stack.notes)
     for k in ids:
         n=r.nodes[k];v,z,oldalpha,_,_=base[k];v=v/ppu
-        alpha=n.get('opacity',1.)
+        blend,group_alpha=stack.material(k)
+        alpha=n.get('opacity',1.)*group_alpha
+        limited=light_limit(blend,bool(n.get('masks') or k in stack.clips),alpha,settings)
+        if limited!=alpha:issues.append([k,'Hard Light opacity limit',alpha,limited])
+        alpha=limited
         parent=-1
         for u in r.lineage(k)[::-1]:
             if not r.nodes[u].get('enabled',True):alpha=0.
@@ -131,31 +137,49 @@ def compile_model(r,samples,texture,overrides,settings):
         size=math.prod(len(grids[name]) for name in exact)
         # Keep the strongest individual expression and the draw-order channels
         # on the indexed mesh. Put independent movements on parent grids.
-        def priority(name):
-            ids1=[axes[i]['id']for i in index[name]]
-            strength=np.max(abs(changes[name]))*ppu
-            if any(uid.startswith('ParamBodyAngle') or uid=='ParamAngleZ' for uid in ids1):return -100
-            if 'ParamAngleX'in ids1:return -50
-            return strength
-        travel=any(priority(a)>max(250.,ppu*.085) for a in changes)
+        # Separate local expressions from global transforms. A world-space
+        # translation on a small mesh must not pass through its eyelid warp.
+        def transform_rank(name):
+            ids1=[axes[i]['id'] for i in index[name]]
+            if any(i.startswith('ParamBodyAngle') or i=='ParamBodyXMove' for i in ids1):return 0
+            if 'ParamAngleZ' in ids1:return 1
+            if 'ParamAngleX' in ids1 or 'ParamAngleY' in ids1:return 2
+            return 3
+        strength={a:float(np.max(abs(d))*ppu) for a,d in changes.items()}
+        travel=any(transform_rank(a)==3 and not a.lower().endswith('physics') and val>max(250.,ppu*.085) for a,val in strength.items())
         if travel:
             for a in changes:
-                if a not in exact and axes[index[a][0]]['id']=='ParamAngleZ':
+                if a not in exact and transform_rank(a)==1:
                     exact.append(a);size*=len(grids[a])
+        fitted={}
+        def priority(a):
+            rank=transform_rank(a)
+            if rank==3:return strength[a]
+            # If a smooth grid loses a sharp bend, spend spare mesh keys on it.
+            fitted[a]=fit_grid(v,changes[a],ppu)
+            if not travel and fitted[a][-1]>.10:return -1.+min(.99,fitted[a][-1]*.1)
+            return -50 if rank==2 else -100
         budget=max(45,min(200,135000//max(len(v),1)))
         for name in sorted(changes,key=priority,reverse=True):
             if name in exact:continue
-            if priority(name)==-100 and len(changes)>1:continue
-            if priority(name)==-50 and exact:continue
-            if not exact or (size*len(grids[name])<=(max(500,budget) if travel else budget) and sum(len(index[a])for a in exact)+len(index[name])<=4):
+            precise=name in fitted and not travel and fitted[name][-1]>.10
+            rank=transform_rank(name)
+            if not precise and rank<2 and len(changes)>1:continue
+            if not precise and rank==2 and exact:continue
+            cap=max(500,budget) if travel else budget
+            if precise:cap=max(cap,min(1800,560000//len(v)))
+            if not exact or (size*len(grids[name])<=cap and sum(len(index[a])for a in exact)+len(index[name])<=(5 if precise else 4)):
                 exact.append(name);size*=len(grids[name])
         if size*len(v)>4500000 or size>12000:raise ValueError('Excessive draw-order key combinations on '+str(k))
         lo=np.zeros(2);span=np.ones(2)
         def hierarchy(name):
-            uid=axes[index[name][0]]['id']
-            return 0 if 'BodyAngle'in uid else 1 if uid=='ParamAngleZ' else 2 if uid.startswith('ParamAngle') else 3
+            return -1 if axes[index[name][0]]['id']=='ParamBodyXMove' else transform_rank(name)
         for name in sorted((t for t in changes if t not in exact),key=hierarchy):
-            low,scale,rows,cols,forms,err=fit_grid(v,changes[name],ppu)
+            low,scale,rows,cols,forms,err=fitted.get(name) or fit_grid(v,changes[name],ppu)
+            # Refine only after choosing direct keyforms so a better fit cannot displace an exact axis.
+            if err>.10 and len(v)<450 and len(changes[name])<=32:
+                fine=fit_grid(v,changes[name],ppu,39)
+                if fine[-1]<err:low,scale,rows,cols,forms,err=fine
             parent=w.warp(parent,bindings(name),(forms-lo)/span,rows,cols)
             lo,span=low,scale
             if err>.15:errors.append([int(k),name,round(err,3)])
@@ -166,16 +190,16 @@ def compile_model(r,samples,texture,overrides,settings):
             for name,j in zip(exact,ix[::-1]):
                 if name in changes:geom+=changes[name][j]
                 if name in depths[k]:depth+=depths[k][name][j]
-            forms.append((alpha,zvalue(depth),(geom-lo)/span))
+            forms.append((alpha,stack.rank(k,depth),(geom-lo)/span))
         masks=n.get('masks',[])
+        if k in stack.clips:masks=[dict(source=stack.clips[k],mode='Mask')]
         neg={m.get('mode','Mask')!='Mask' for m in masks}
         if len(neg)>1:raise ValueError('Mixed positive and inverted masks on '+str(k))
         flag=4|(8 if True in neg else 0)
-        blend=n.get('blend_mode','Normal')
         flag|={'Multiply':2,'Additive':1,'Add':1,'LinearDodge':1,'Screen':1,'HardLight':1}.get(blend,0)
         if blend not in ('Normal','Multiply','Additive','Add'):issues.append([k,'Approximate blend',blend])
         page,uv=texture[k]
         w.drawable('Mesh'+str(k),parent,bands,forms,page,uv,tris(n),flag,[byid[m['source']]for m in masks])
-        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),direct=exact,warps=[a for a in changes if a not in exact]))
+        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),blend=blend,masks=[int(m['source']) for m in masks],composites=[int(i) for i,z in stack.groups[k]],direct=exact,warps=[a for a in changes if a not in exact]))
     return w.encode(),axes,dict(canvas=[width,height],ppu=ppu,parts=plan,drawables=len(ids),parameters=len(axes),deformers=len(w.s[11]),
         warpGrids=len(w.s[19]),keyforms=len(w.s[68]),approximations=issues,warpResiduals=sorted(errors,key=lambda x:-x[-1]))

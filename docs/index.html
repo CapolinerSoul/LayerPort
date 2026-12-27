@@ -44,7 +44,7 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px;padding-
 <main>
 <div class="hero">
 <div>
-<p class="badge">LAYERPORT 0.3.1 &nbsp; / &nbsp; WINDOWS x64</p>
+<p class="badge">LAYERPORT 0.3.3 &nbsp; / &nbsp; WINDOWS x64</p>
 <h1>Bring your Inochi2D rig to <em>VTube Studio.</em></h1>
 <p>Convert a classic INX or INP on your PC. Transfer supported Session controls through Puppetstring, or export layered artwork for Photoshop.</p>
 <div class="actions"><a class="primary" href="https://github.com/CapolinerSoul/LayerPort/releases/latest/download/LayerPort-Windows-x64.zip">Download for Windows ↓</a><a href="https://github.com/CapolinerSoul/LayerPort/releases/latest">Release notes</a></div>
@@ -74,9 +74,13 @@ footer{border-top:1px solid var(--line);color:var(--dim);font-size:14px;padding-
 <li>Open your saved INX or INP. Choose the destination and the export type.</li>
 <li>For tracking transfer, choose <strong>VTS rig + Session bindings</strong> and select your Puppetstring preferences when prompted.</li>
 <li>Review the report, then copy the complete model folder to VTube Studio’s <code>Live2DModels</code> directory.</li>
-<li>For linked controls, close Session, keep Puppetstring running, enable VTube Studio’s API and connect the exported bridge profile through LayerPort.</li></ol>
+<li>For linked controls, close Session, start Puppetstring and enable <strong>Start API</strong> in VTube Studio. For voice input, calibrate Advanced Lipsync and check the microphone option in LayerPort.</li>
+<li>Choose <strong>Connect Puppetstring to VTube Studio</strong> and open <code>LayerPort-bridge.json</code>. Approve the plugin in VTube Studio and keep the bridge window open.</li></ol>
 <p><a href="https://github.com/CapolinerSoul/LayerPort#bring-your-session-controls">View the full setup guide →</a></p>
 </section>
+<section><h2>What changed in 0.3.3</h2>
+<p>The new bridge window can mix microphone vowels with camera tracking. Existing bridge profiles work with this option. Re-export to a new folder to apply improved masking, softer Hard Light effects and smoother animated reveals.</p>
+<p>Check <code>propertyTransfer</code> in the export report for manual controls, missing source bindings and approximate conversions.</p></section>
 <section><h2>Before you stream</h2>
 <p>Keep the original rig for editing. This build targets classic files and produces a runtime model. It cannot create an editable Cubism project. Check combined poses, expressions, masking and physics in your own setup.</p>
 <p>Use models you have permission to convert. Keep your exports, tracking profiles and plugin consent file private.</p>

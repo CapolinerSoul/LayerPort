@@ -13,18 +13,23 @@ def run(src,dest,settings=None,cache=None,session=False,profile=None):
     name=re.sub('[^A-Za-z0-9_-]+','_',dest.name).strip('_')[:48] or 'Avatar'
     r=Rig(src)
     print('Sampling',len(r.parts),'parts,',len(r.params),'source parameters',flush=True)
+    from materials import prepare_reveals
+    reveals=prepare_reveals(r,settings)
     samples=sample(r,cache)
     stage=dest.with_name(dest.name+'.in-progress')
     stage.mkdir(parents=True,exist_ok=False)
     textures,tex=pack(r,samples[0],stage,straight=settings.get('straightAlpha',False))
     raw,axes,report=compile_model(r,samples,tex,settings.get('axes',{}),settings)
     (stage/(name+'.moc3')).write_bytes(raw)
+    report["approximations"].extend(reveals)
     sidecars(r,axes,textures,stage,name,settings,report)
     if session or profile:
         from bindings import transfer
         result=transfer(r,axes,stage,name,profile,settings.get('session',{}))
         report['tracking']=result.pop('tracking')
         report['session']=result
+        from audit_transfer import audit
+        report['propertyTransfer']=audit(r,axes,report)
         report['limitations']=[s for s in report['limitations'] if 'Session scripts' not in s]
         report['limitations'].append('The optional bridge requires Puppetstring or a compatible VMC source. Damping and tracking clips are approximate.')
         (stage/'LayerPort-report.json').write_text(json.dumps(report,ensure_ascii=False,indent=2,allow_nan=False),encoding='utf8')

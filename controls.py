@@ -19,7 +19,7 @@ def semantic(name,n):
     if n==2 and 'eye' in t and ('move' in t or 'gaze' in t):
         side='L' if 'left' in t else 'R' if 'right'in t else ''
         return ['ParamEyeBall'+side+x for x in 'XY']
-    single={'headroll':'AngleZ','headyaw':'AngleX','headpitch':'AngleY','headx':'AngleX','heady':'AngleY',
+    single={'bodyroll':'BodyAngleZ','headroll':'AngleZ','headyaw':'AngleX','headpitch':'AngleY','headx':'AngleX','heady':'AngleY',
             'mouthwidth':'MouthWidth','mouthform':'MouthForm','mouthopen':'MouthOpenY',
             'eyeblinkleft':'EyeLOpen','eyeblinkright':'EyeROpen','eyeleftblink':'EyeLOpen','eyerightblink':'EyeROpen',
             'blinkleft':'EyeLOpen','blinkright':'EyeROpen','leyeopen':'EyeLOpen','reyeopen':'EyeROpen',
@@ -33,6 +33,14 @@ def schema(r,overrides):
     axes=[];index={};used=set()
     for name,p in r.params.items():
         rows=grid(p);ids=semantic(name,len(rows));index[name]=[]
+        # A one-dimensional gaze may drive either axis. Use the translations
+        # to disambiguate it and leave ambiguous controls unassigned.
+        t=token(name)
+        if len(rows)==1 and 'eye' in t and ('move' in t or 'gaze' in t) and 'physics' not in t:
+            dims={q['param_name'][-1] for q in p.get('bindings',[]) if q['param_name'] in ('transform.t.x','transform.t.y') and np.ptp(q['values'])>1.e-6}
+            if len(dims)==1:
+                side='L' if 'left' in t else 'R' if 'right' in t else ''
+                ids=['ParamEyeBall'+side+next(iter(dims)).upper()]
         for j,raw in enumerate(rows):
             label=name+(' '+'XY'[j] if len(rows)>1 else '')
             opt=overrides.get(label,{})
@@ -55,6 +63,18 @@ def schema(r,overrides):
                     return float(np.interp(x,[lo,zero,hi],[out[0],neutral,out[1]]))
                 return float(np.interp(x,[lo,hi],out[::-1] if rev else out))
             vals=[convert(x) for x in raw]
+            # An asymmetric range can put neutral between two source keys.
+            # Keep the neutral pose exact without adding a phantom key.
+            if len(vals)>2 and not rev and lo<zero<hi and out[0]<neutral<out[1] and zero not in raw:
+                k=int(np.searchsorted(raw,zero))
+                if 0<k<len(vals):
+                    f=(zero-raw[k-1])/(raw[k]-raw[k-1])
+                    if k>1 and (f<.5 or k==len(vals)-1):
+                        corrected=(neutral-f*vals[k])/(1-f)
+                        if vals[k-2]<corrected<vals[k]:vals[k-1]=corrected
+                    elif k<len(vals)-1:
+                        corrected=(neutral-(1-f)*vals[k-1])/f
+                        if vals[k-1]<corrected<vals[k+1]:vals[k]=corrected
             index[name].append(len(axes))
             axes.append(dict(id=uid,label=label,source=name,axis=j,min=out[0],max=out[1],default=convert(zero),
                 sourceKeys=raw,targetKeys=vals,keys=sorted(vals),reverse=bool(rev)))
@@ -68,7 +88,8 @@ def tracking(axes):
         name=a['id'];bounds=[a['min'],a['max']]
         spec={'ParamAngleX':('FaceAngleX',[-30,30]),'ParamAngleY':('FaceAngleY',[-22,22]),
               'ParamAngleZ':('FaceAngleZ',[-30,30]),'ParamBodyAngleX':('FaceAngleX',[-45,45]),
-              'ParamBodyAngleY':('FaceAngleY',[-45,45]),'ParamEyeLOpen':('EyeOpenLeft',[.13,.90]),
+              'ParamBodyAngleY':('FaceAngleY',[-45,45]),'ParamBodyAngleZ':('FaceAngleZ',[-35,35]),
+              'ParamBreath':('',[0.,1.]),'ParamEyeLOpen':('EyeOpenLeft',[.13,.90]),
               'ParamEyeROpen':('EyeOpenRight',[.13,.90]),'ParamMouthOpenY':('MouthOpen',[.035,.8]),
               'ParamMouthForm':('MouthSmile',[-.55,.85]),'ParamPuffOpen':('MouthOpen',[.025,.7]),
               'ParamPuffForm':('MouthSmile',[-.25,.85])}.get(name)
@@ -79,5 +100,5 @@ def tracking(axes):
         inp,(low,high)=spec
         links.append(dict(Name=a['label'],Input=inp,InputRangeLower=low,InputRangeUpper=high,
             OutputRangeLower=bounds[0],OutputRangeUpper=bounds[1],ClampInput=True,ClampOutput=True,
-            UseBlinking=False,UseBreathing=False,OutputLive2D=name,Smoothing=6 if 'Mouth' in name or 'Eye' in name else 15))
+            UseBlinking=False,UseBreathing=name=='ParamBreath',OutputLive2D=name,Smoothing=0 if name=='ParamBreath' else 6 if 'Mouth' in name or 'Eye' in name else 15))
     return links
