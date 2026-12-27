@@ -2,6 +2,7 @@
 from pathlib import Path
 import socket,struct,sys,time,json,math,os,secrets,argparse
 from bindings import Engine,varname
+from version import VERSION
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed,InvalidHandshake,InvalidStatus
 
@@ -209,7 +210,7 @@ def run(path,api_port=8001,state=None,api_host='auto',check=False,voice=False):
     # Store consent outside model exports. Never include this file when sharing a build.
     home=Path(sys.executable if getattr(sys,'frozen',False) else __file__).resolve().parent
     tokenfile=(state or home/'.layerport-private')/('consent-%s.txt'%api_port)
-    print('LayerPort Bridge 0.3.3   |   '+cfg['model'],flush=True)
+    print(f'LayerPort Bridge {VERSION}   |   '+cfg['model'],flush=True)
     for p in cfg['pads']:
         print('Note %s   %s   %s  %s'%(p['note'],p['channel'],p['mode'],p['value'] if p['linked'] else '(not linked)'))
     if not 1024<=api_port<=65535:raise ValueError('Invalid API port')

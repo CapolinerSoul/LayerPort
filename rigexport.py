@@ -1,10 +1,11 @@
-"""LayerPort 0.3. Convert a classic Inochi2D model to an experimental VTS folder."""
+"""Convert a classic Inochi2D model to an experimental VTS folder."""
 import argparse, json, sys, re
 from pathlib import Path
 from sampler import Rig,sample
 from atlas import pack
 from geometry import compile_model
 from package import sidecars
+from version import VERSION
 
 def run(src,dest,settings=None,cache=None,session=False,profile=None):
     settings=settings or {}
@@ -60,17 +61,17 @@ def main():
         if gui:
             p=filedialog.askdirectory(title='Choose a parent directory for the new VTS model folder',initialdir=str(args.model.parent))
             if not p:return 0
-            name=simpledialog.askstring('LayerPort 0.3','New model folder name',initialvalue=args.model.stem+' VTS')
+            name=simpledialog.askstring(f'LayerPort {VERSION}','New model folder name',initialvalue=args.model.stem+' VTS')
             if not name:return 0
             if name!=Path(name).name or name in ('.','..') or ':'in name:raise ValueError('Choose a simple folder name')
             args.folder=Path(p)/name
         if args.cache and (args.cache.suffix.lower()!='.npz' or args.cache.resolve()==args.model.resolve()):raise ValueError('Use a separate .npz file for cache')
         cfg=json.loads(args.config.read_text(encoding='utf-8-sig')) if args.config else {}
         report=run(args.model,args.folder,cfg,args.cache,args.session,args.puppetstring)
-        if gui:messagebox.showinfo('LayerPort 0.3','Runtime exported. Review LayerPort-report.json before streaming.\n\n'+str(args.folder))
+        if gui:messagebox.showinfo(f'LayerPort {VERSION}','Runtime exported. Review LayerPort-report.json before streaming.\n\n'+str(args.folder))
         return 0
     except Exception as e:
         print(type(e).__name__,e,file=sys.stderr)
-        if gui:messagebox.showerror('LayerPort 0.3',str(e))
+        if gui:messagebox.showerror(f'LayerPort {VERSION}',str(e))
         return 1
 if __name__=='__main__':sys.exit(main())

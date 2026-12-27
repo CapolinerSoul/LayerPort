@@ -1,0 +1,33 @@
+name: Version consistency
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check source, history and public instructions
+        run: |
+          python3 version.py
+          python3 -m unittest discover -s tests -p 'test_version.py'
+      - name: Check version tag
+        if: github.ref_type == 'tag'
+        run: python3 version.py --tag "$GITHUB_REF_NAME"
+      - name: Check GitHub release metadata
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TITLE: ${{ github.event.release.name }}
+          PREVIEW: ${{ github.event.release.prerelease }}
+        run: python3 version.py --tag "$GITHUB_REF_NAME" --title "$RELEASE_TITLE" --prerelease "$PREVIEW"

@@ -1,6 +1,6 @@
 # LayerPort 0.3.3
 
-[Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
+[Changelog](CHANGELOG.md)  ·  [Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
 
 LayerPort converts classic Inochi2D Creator and Session files into a rigged VTube Studio model or an editable PSD. It runs locally. The rig exporter is experimental. Keep your original INX for editing.
 
@@ -117,11 +117,22 @@ For Session transfers, a `session` settings object accepts exported parameter ID
 }
 ```
 
+## Version checks
+
+Use the [release policy](CHANGELOG.md#release-policy) when preparing a build. Set `VERSION` in `version.py`, add the new changelog entry below Unreleased and update the README heading, website badge and website changes section. The application and Windows build use that same constant.
+
+Run `python version.py` before building. For a release, check its planned tag, title and preview status locally. Replace the example values with the version being built.
+
+    python version.py --tag v0.4.0-beta.1 --title "LayerPort 0.4.0-beta.1 - Preview" --prerelease true
+
+Use `--prerelease false` for a stable release. The Windows build stops on mismatched documents. GitHub Actions runs on pushes and pull requests, validates version tags, and audits release titles and prerelease status on publication or edits. These checks report errors without creating or changing releases.
+
 ## Source and tests
 
 Use 64-bit Python 3.11 in a new virtual environment on Windows. From the source directory, install the pinned dependencies and run the following commands.
 
     python -m pip install -r requirements.txt
+    python -m unittest discover -s tests -p "test_version.py"
     python build_windows.py
     python tests/transfer_test.py
     python tests/session_test.py dist/LayerPort/LayerPort.exe
