@@ -19,6 +19,52 @@ def grid(p):
 def coords(axes):
     return [list(v[::-1]) for v in itertools.product(*axes[::-1])]
 
+def refine_rotations(r,samples):
+    """Sample long rotation arcs between source keys, keeping the original cache reusable."""
+    base,slices,groups=samples
+    added={}
+    remaining=max(0,min(256,(150000000//sum(len(item[0]) for item in base.values()))-
+                            sum(len(g) for g in groups.values())-1))
+    for name,p in r.params.items():
+        xs,ys=p['axis_points']
+        if remaining<1 or len(xs)<2 or len(ys)!=1:
+            continue
+        turns=[np.abs(np.diff(np.asarray(b['values'],float).ravel())) for b in p['bindings']
+               if b['param_name']=='transform.r.z' and b.get('interpolate_mode')!='Nearest']
+        if not turns:
+            continue
+        steps=np.clip(np.ceil(np.max(turns,axis=0)/.23),1,32).astype(int)
+        if any(b.get('interpolate_mode')=='Nearest' for b in p['bindings']):
+            # Odd counts preserve every original nearest-neighbour switch midpoint.
+            steps+=1-steps%2
+        extra=int(sum(steps)-len(steps))
+        if not extra or extra>remaining:
+            continue
+        segments=[(i,j/n) for i,n in enumerate(steps) for j in range(n)]
+        points=[float(xs[i]+(xs[i+1]-xs[i])*t) for i,t in segments]+[xs[-1]]
+        rows=[]
+        for (i,t),point in zip(segments,points):
+            if t==0:
+                rows.append(groups[name][i])
+            else:
+                value=p['min'][0]+point*(p['max'][0]-p['min'][0])
+                pose=evaluate(r,{name:[value,0.]})
+                rows.append(np.concatenate([pose[k][0] for k in base]))
+        rows.append(groups[name][-1])
+        groups[name]=np.asarray(rows,dtype=groups[name].dtype)
+        p['axis_points'][0]=points
+        for binding in p['bindings']:
+            values=binding['values']
+            def interpolate(i,t):
+                if t==0 or binding.get('interpolate_mode')=='Nearest':
+                    return values[i+int(t>.5)]
+                return ((1-t)*np.asarray(values[i])+t*np.asarray(values[i+1])).tolist()
+            binding['values']=[interpolate(i,t) for i,t in segments]+[values[-1]]
+        remaining-=extra
+        added[name]=extra
+    return added
+
+
 def sample(r,cache=None):
     base=evaluate(r,{})
     ids=list(base)

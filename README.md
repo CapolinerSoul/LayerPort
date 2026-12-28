@@ -1,4 +1,4 @@
-# LayerPort 0.3.3
+# LayerPort 0.4.0
 
 [Changelog](CHANGELOG.md)  ·  [Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
 
@@ -10,9 +10,20 @@ LayerPort converts classic Inochi2D Creator and Session files into a rigged VTub
 | --- | --- | --- |
 | Track a model with VTube Studio alone | VTube Studio rig | A classic INX or INP |
 | Keep Session controls, use MIDI or mix camera and voice | VTS rig + Session bindings | Embedded Session bindings and a running Puppetstring tracker |
+| Edit a converted rig | Either VTS option with **Include editable Cubism project** | Cubism Editor for review and editing |
 | Edit the artwork | Editable PSD | A classic INX or INP with embedded textures |
 
-Upgrading from 0.3.1 or earlier? Extract this release into a new folder. Existing bridge profiles can use voice mixing immediately. Export a new model folder for the lighting, movement and clipping changes. Keep your previous model until you have checked your mappings.
+Upgrading from 0.3.x? Extract this release into a new folder. Existing bridge profiles can use voice mixing immediately. Export a new model folder for the lighting, movement and clipping changes. Keep your previous model until you have checked your mappings.
+
+## One-click Windows launcher
+
+1. Extract both executables and `_internal` into the same writable folder. Install Puppetstring and VTube Studio separately.
+2. Choose **VTS rig + Session bindings** or use your previous bridge profile. Install the matching runtime in VTube Studio and select it once.
+3. Open **Launcher settings** in LayerPort.exe. Choose Puppetstring.exe, VTube Studio.exe and LayerPort-bridge.json. Select microphone mixing if desired and save.
+4. Disable **Open Session on startup** in Puppetstring. Close Inochi Session to free the tracking port. Enable **Start API** in VTube Studio and configure Advanced Lipsync for voice.
+5. Open **LayerPort Launcher.exe**. It starts Puppetstring directly with `--tracking-only`. Approve the plugin on first use. Look for **Model connected** and **Puppetstring data received** in the log.
+
+If paused, select the matching model. If Puppetstring was already running, switch to tracking-only mode manually. **Close session** requests a normal exit from apps the launcher started. Existing apps stay open. Check the system tray if an app remains running. Never share the local `.layerport-private` folder or bridge profile.
 
 ## Check the conversion
 
@@ -74,7 +85,15 @@ If neither address works, check Start API and make sure the port matches VTube S
 
 The runtime includes indexed ArtMeshes, diffuse texture pages, normal and inverted clipping, parameter keyframes, mapped visibility and draw order. LayerPort separates the two axes of vector parameters. It samples controls with other source parameters at their defaults, builds joint keyform grids where practical, and fits warp grids for additional movements. Independent opacity controls use nested visibility deformers.
 
-The main runtime files are .moc3, .model3.json, .cdi3.json and the texture pages. The .vtube.json file supplies suggested tracking links and hotkeys. Some rigs also get expression files, approximate pendulum settings and an idle motion for recognized flame controls. The MOC3 targets Cubism 4.0 runtime data. This release does not write an editable .cmo3.
+The main runtime files are .moc3, .model3.json, .cdi3.json and the texture pages. The .vtube.json file supplies suggested tracking links and hotkeys. Some rigs also get expression files, approximate pendulum settings and an idle motion for recognized flame controls. The MOC3 targets Cubism 4.0 runtime data.
+
+### Editable Cubism project (experimental)
+
+Select either rig workflow and check **Include editable Cubism project**. From the command line, add `--editable` to the rig command. It also works with `--session`.
+
+Open `Editable/<name>.cmo3` in Cubism Editor and save a working copy. Keep that folder private when sharing a runtime. The project includes embedded artwork, editable meshes, clipping references, parameters, keyforms and fitted warp deformers. LayerPort writes the runtime independently. After editing, use Cubism Editor to export a new runtime into a separate folder.
+
+Tested in Cubism Editor 5.3.05 with the SDK 5.0 target. Three test projects opened, saved and reopened. For a clean preview, toggle the green and pink deformer icons above the canvas to hide the gray guides. Inspect the default pose, masks, combined motion, draw order, blend modes and hidden layers before relying on it. Linear keys and warp grids approximate the original hierarchy. Supported pendulum groups are included in both the editable project and runtime. In Modeling → Physics Settings, rotate the head and watch the output parameters. The secondary axis uses a second pendulum angle to approximate vertical movement. Pitch contributes a small horizontal impulse. Check `skippedPhysics` for missing targets and duplicates. Tracking, MIDI and motion clips remain separate. Check `editable.omittedBindings` in LayerPort-report.json. Keep the INX and use the Cubism import PSD as a fallback.
 
 ## Known limits
 

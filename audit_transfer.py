@@ -40,11 +40,12 @@ def audit(r,axes,report):
     meta=r.j.get('meta') or {}
     credits={k:v.strip(chr(0)) for k,v in meta.items() if k in ('artist','rigger','name','copyright','licenseURL','version') and isinstance(v,str) and v.strip(chr(0))}
     simulators=[]
+    skipped_physics={item['node'] for item in report.get('skippedPhysics',[])}
     for n in r.nodes.values():
         if n['type']!='SimplePhysics':continue
         param=next((name for name,p in r.params.items() if p.get('uuid')==n.get('param')),None)
-        simulators.append(dict(name=n['name'].strip(chr(0)),parameter=param,enabled=n.get('enabled',True),
-              mode=n.get('map_mode'),model=n.get('model_type'),approximateOutput=param in mapped and n.get('enabled',True)))
+        simulators.append(dict(name=n.get('name','').strip(chr(0)) or 'Physics '+str(n['uuid']),parameter=param,enabled=n.get('enabled',True),
+              mode=n.get('map_mode'),model=n.get('model_type'),approximateOutput=param in mapped and n.get('enabled',True) and n['uuid'] not in skipped_physics))
     return dict(sourceCredits=credits,sourceParameters=len(rows),outputs=len(ids),
         nodeTypes=dict(Counter(n['type'] for n in r.nodes.values())),
         sourceBlendModes=dict(Counter(n.get('blend_mode','Normal') for n in r.parts.values())),

@@ -1,13 +1,13 @@
 """Convert a classic Inochi2D model to an experimental VTS folder."""
 import argparse, json, sys, re
 from pathlib import Path
-from sampler import Rig,sample
+from sampler import Rig,sample,refine_rotations
 from atlas import pack
 from geometry import compile_model
-from package import sidecars
+from package import sidecars,physics
 from version import VERSION
 
-def run(src,dest,settings=None,cache=None,session=False,profile=None):
+def run(src,dest,settings=None,cache=None,session=False,profile=None,editable=False):
     settings=settings or {}
     if src.suffix.lower() not in ['.inp','.inx']:raise ValueError('Select a classic INX or INP model')
     if dest.exists():raise FileExistsError('Choose a new folder. Output already exists: '+str(dest))
@@ -17,10 +17,19 @@ def run(src,dest,settings=None,cache=None,session=False,profile=None):
     from materials import prepare_reveals
     reveals=prepare_reveals(r,settings)
     samples=sample(r,cache)
+    extra=refine_rotations(r,samples)
     stage=dest.with_name(dest.name+'.in-progress')
     stage.mkdir(parents=True,exist_ok=False)
     textures,tex=pack(r,samples[0],stage,straight=settings.get('straightAlpha',False))
-    raw,axes,report=compile_model(r,samples,tex,settings.get('axes',{}),settings)
+    editor=None
+    if editable:
+        from editable import Editable
+        editor=Editable(settings.get('straightAlpha',False))
+    raw,axes,report=compile_model(r,samples,tex,settings.get('axes',{}),settings,editor)
+    report['extraRotationKeys']=extra
+    if editor:
+        (stage/'Editable').mkdir()
+        report['editable']=editor.write(stage/'Editable'/(name+'.cmo3'),axes,report['canvas'],physics(r,axes))
     (stage/(name+'.moc3')).write_bytes(raw)
     report["approximations"].extend(reveals)
     sidecars(r,axes,textures,stage,name,settings,report)
@@ -46,6 +55,7 @@ def main():
     api.add_argument('folder',nargs='?',type=Path)
     api.add_argument('--config',type=Path)
     api.add_argument('--cache',type=Path,help='New private NPZ path for sampled poses or a previous LayerPort cache')
+    api.add_argument('--editable',action='store_true',help='Also write an experimental Cubism Editor project')
     api.add_argument('--session',action='store_true',help='Transfer supported Session controls to a local bridge profile')
     api.add_argument('--puppetstring',type=Path,help='Select Puppetstring user-preferences.json (implies --session)')
     args=api.parse_args();gui=args.folder is None
@@ -67,7 +77,7 @@ def main():
             args.folder=Path(p)/name
         if args.cache and (args.cache.suffix.lower()!='.npz' or args.cache.resolve()==args.model.resolve()):raise ValueError('Use a separate .npz file for cache')
         cfg=json.loads(args.config.read_text(encoding='utf-8-sig')) if args.config else {}
-        report=run(args.model,args.folder,cfg,args.cache,args.session,args.puppetstring)
+        report=run(args.model,args.folder,cfg,args.cache,args.session,args.puppetstring,args.editable)
         if gui:messagebox.showinfo(f'LayerPort {VERSION}','Runtime exported. Review LayerPort-report.json before streaming.\n\n'+str(args.folder))
         return 0
     except Exception as e:

@@ -2,8 +2,12 @@
 
 ## [Unreleased]
 
-- Use one version for the desktop app, bridge, export dialogs and Windows file metadata.
-- Check the version history, README, website and GitHub release metadata automatically.
+## [0.4.0] - 2026-12-28
+
+- Added LayerPort Launcher.exe with local app and bridge settings, direct Puppetstring tracking-only startup, integrated logs, optional voice mixing and one-click shutdown. Existing apps stay open.
+- Added optional experimental Cubism projects with embedded artwork, meshes, warp deformers, keyforms and editable pendulums. Reports list skipped physics and omitted bindings.
+- Improved draw order, rotation sampling and combined arm and accessory poses.
+- Added version checks for the app, Windows metadata, documentation and GitHub releases.
 
 ## [0.3.3] - 2026-12-27
 

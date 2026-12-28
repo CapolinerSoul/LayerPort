@@ -3,7 +3,7 @@ import argparse
 from pathlib import Path
 import re
 
-VERSION = "0.3.3"
+VERSION = "0.4.0"
 ROOT = Path(__file__).resolve().parent
 HISTORY = ("0.3.0", "0.3.1", "0.3.3")
 NUMBER = r"(0|[1-9][0-9]*)"

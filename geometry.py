@@ -81,7 +81,50 @@ def fit_grid(neutral,delta,ppu,detail=7):
     if detail==7 and (err>.35 or np.max(abs(dev))*ppu>3.0):return fit_grid(neutral,delta,ppu,19)
     return start,span,int(ny),int(nx),forms,err
 
-def compile_model(r,samples,texture,overrides,settings):
+def reach_fit(r,k,v,changes,driver,second,parent,axes,index,ppu):
+    """Sample the parent displacement along the limb's travel, including hidden poses."""
+    from types import SimpleNamespace
+    from engine import evaluate
+    from sampler import coords
+    lineage=r.lineage(k)
+    children=[]
+    for node in lineage:
+        children=[dict(r.nodes[node],children=children)]
+    params={}
+    for name,p in r.params.items():
+        bindings=[b for b in p['bindings'] if b['node'] in lineage]
+        if bindings or name in (driver,parent,second):
+            params[name]=dict(p,bindings=bindings)
+    branch=SimpleNamespace(j={'nodes':children[0]},params=params)
+    def keys(name):
+        return [p+[0.]*(2-len(p)) for p in coords([axes[i]['sourceKeys'][::-1] if axes[i]['reverse'] else axes[i]['sourceKeys']
+                       for i in index[name]])]
+    positions=[v]
+    offsets=[changes[parent]]
+    travel=changes[driver]
+    distance=np.linalg.norm(travel,axis=2).mean(1)
+    if second:
+        i=int(distance.argmax())
+        j=int(np.linalg.norm(changes[second],axis=2).mean(1).argmax())
+        points=v+travel[i]+changes[second][j]
+        pair={driver:keys(driver)[i],second:keys(second)[j]}
+        positions.append(points)
+        # Subtract the actual paired pose so the neutral parent stays an identity.
+        rest=evaluate(branch,pair)[k][0]
+        offsets.append(np.array([(evaluate(branch,{**pair,parent:other})[k][0]-rest)/ppu for other in keys(parent)]))
+    for _ in range(3):
+        j=int(distance.argmax())
+        if distance[j]*ppu<12:break
+        points=v+travel[j]
+        value=keys(driver)[j]
+        rest=evaluate(branch,{driver:value})[k][0]
+        delta=[(evaluate(branch,{driver:value,parent:other})[k][0]-rest)/ppu for other in keys(parent)]
+        positions.append(points)
+        offsets.append(np.array(delta))
+        distance=np.minimum(distance,np.linalg.norm(travel-travel[j],axis=2).mean(1))
+    return fit_grid(np.vstack(positions),np.concatenate(offsets,axis=1),ppu,15)
+
+def compile_model(r,samples,texture,overrides,settings,editor=None):
     base,slices,grids=samples
     axes,index=schema(r,overrides)
     ids=list(base);byid={k:j for j,k in enumerate(ids)}
@@ -146,7 +189,7 @@ def compile_model(r,samples,texture,overrides,settings):
             if 'ParamAngleX' in ids1 or 'ParamAngleY' in ids1:return 2
             return 3
         strength={a:float(np.max(abs(d))*ppu) for a,d in changes.items()}
-        travel=any(transform_rank(a)==3 and not a.lower().endswith('physics') and val>max(250.,ppu*.085) for a,val in strength.items())
+        travel=any(transform_rank(a)==3 and not a.lower().endswith('physics') and val>max(90.,min(ppu*.085,np.ptp(v,axis=0).max()*ppu*.55)) for a,val in strength.items())
         if travel:
             for a in changes:
                 if a not in exact and transform_rank(a)==1:
@@ -172,12 +215,24 @@ def compile_model(r,samples,texture,overrides,settings):
                 exact.append(name);size*=len(grids[name])
         if size*len(v)>4500000 or size>12000:raise ValueError('Excessive draw-order key combinations on '+str(k))
         lo=np.zeros(2);span=np.ones(2)
+        # Depth is stored on the mesh. Apply global motion on its parent
+        # even if that same parameter must key the mesh's draw order.
+        separate = {a for a in depths[k] if a in changes and transform_rank(a)<3 and len(changes)>1}
+        if any(transform_rank(a)==3 and a not in exact for a in changes):
+            separate.update(a for a in exact if a in changes and transform_rank(a)==2)
         def hierarchy(name):
             return -1 if axes[index[name][0]]['id']=='ParamBodyXMove' else transform_rank(name)
-        for name in sorted((t for t in changes if t not in exact),key=hierarchy):
+        reaches={}
+        accessory=any(transform_rank(a)==3 and val>max(90.,np.ptp(v,axis=0).max()*ppu*.45) for a,val in strength.items())
+        if travel or accessory:
+            driver=max((a for a in changes if transform_rank(a)==3),key=strength.get)
+            second=max((a for a in changes if a!=driver and transform_rank(a)==3 and strength[a]>25),key=strength.get,default=None)
+        for name in sorted((t for t in changes if t not in exact or t in separate),key=hierarchy):
+            if (travel or accessory) and transform_rank(name) in (0,2) and len(changes[name])<=64 and len(v)<=3000:
+                reaches[name]=fitted[name]=reach_fit(r,k,v,changes,driver,second,name,axes,index,ppu)
             low,scale,rows,cols,forms,err=fitted.get(name) or fit_grid(v,changes[name],ppu)
             # Refine only after choosing direct keyforms so a better fit cannot displace an exact axis.
-            if err>.10 and len(v)<450 and len(changes[name])<=32:
+            if name not in reaches and err>.10 and len(v)<450 and len(changes[name])<=32:
                 fine=fit_grid(v,changes[name],ppu,39)
                 if fine[-1]<err:low,scale,rows,cols,forms,err=fine
             parent=w.warp(parent,bindings(name),(forms-lo)/span,rows,cols)
@@ -188,7 +243,7 @@ def compile_model(r,samples,texture,overrides,settings):
         for ix in itertools.product(*[range(len(grids[a])) for a in exact[::-1]]):
             geom=v.copy();depth=z
             for name,j in zip(exact,ix[::-1]):
-                if name in changes:geom+=changes[name][j]
+                if name in changes and name not in separate:geom+=changes[name][j]
                 if name in depths[k]:depth+=depths[k][name][j]
             forms.append((alpha,stack.rank(k,depth),(geom-lo)/span))
         masks=n.get('masks',[])
@@ -199,7 +254,10 @@ def compile_model(r,samples,texture,overrides,settings):
         flag|={'Multiply':2,'Additive':1,'Add':1,'LinearDodge':1,'Screen':1,'HardLight':1}.get(blend,0)
         if blend not in ('Normal','Multiply','Additive','Add'):issues.append([k,'Approximate blend',blend])
         page,uv=texture[k]
+        if editor is not None:
+            editor.collect(r,k,axes,index,(width,height),base,alpha,changes,depths[k],exact,separate|set(reaches),hierarchy,reaches,
+                           affected,stack,[byid[m['source']] for m in masks],flag,blend)
         w.drawable('Mesh'+str(k),parent,bands,forms,page,uv,tris(n),flag,[byid[m['source']]for m in masks])
-        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),blend=blend,masks=[int(m['source']) for m in masks],composites=[int(i) for i,z in stack.groups[k]],direct=exact,warps=[a for a in changes if a not in exact]))
+        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),blend=blend,masks=[int(m['source']) for m in masks],composites=[int(i) for i,z in stack.groups[k]],direct=[a for a in exact if a not in separate],warps=[a for a in changes if a not in exact or a in separate]))
     return w.encode(),axes,dict(canvas=[width,height],ppu=ppu,parts=plan,drawables=len(ids),parameters=len(axes),deformers=len(w.s[11]),
         warpGrids=len(w.s[19]),keyforms=len(w.s[68]),approximations=issues,warpResiduals=sorted(errors,key=lambda x:-x[-1]))

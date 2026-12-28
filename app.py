@@ -42,10 +42,14 @@ def desktop(source=None):
     combo=ttk.Combobox(base,textvariable=kind,state='readonly',
            values=('VTube Studio rig','Editable PSD','Editable PSD and Cubism import PSD','VTS rig + Session bindings'),font=('Segoe UI',10))
     combo.grid(row=8,column=0,sticky='ew',ipady=4)
+    editable=tk.BooleanVar(value=False)
+    tk.Checkbutton(base,text='Include editable Cubism project (.cmo3, experimental) with rig exports',
+                   variable=editable,bg='#15191f',fg='#c1c9d5',selectcolor='#343d4b',
+                   activebackground='#15191f',activeforeground='white').grid(row=9,columnspan=2,sticky='w')
     info=label('Rig conversion is experimental. Check combined poses before use.',9,'#89d3c2')
-    info.grid(row=9,columnspan=2,pady=(16,2),sticky='w')
+    info.grid(row=10,columnspan=2,pady=(16,2),sticky='w')
     progress=ttk.Progressbar(base,mode='indeterminate')
-    progress.grid(row=10,columnspan=2,sticky='ew',pady=(6,0))
+    progress.grid(row=11,columnspan=2,sticky='ew',pady=(6,0))
     events=queue.Queue()
     class Stream:
         buf=''
@@ -59,6 +63,7 @@ def desktop(source=None):
         if not model.is_file() or not out.get() or not parent.is_dir():
             messagebox.showwarning('LayerPort','Choose a model and a destination directory.');return
         mode=combo.current()
+        include_project=editable.get()
         profile=None
         if mode==3:
             want=messagebox.askyesnocancel('Session transfer','Include the active Puppetstring MIDI profile?\n\nYes opens the profile picker. No transfers only the Session controls. Keep Puppetstring running during use.')
@@ -82,7 +87,7 @@ def desktop(source=None):
                 settings=json.loads(Path(config).read_text(encoding='utf-8-sig')) if config else {}
                 with contextlib.redirect_stdout(Stream()):
                     if mode:layerport.export(model,path,settings,mode==2)
-                    else:rigexport.run(model,path,settings,session=linked,profile=profile)
+                    else:rigexport.run(model,path,settings,session=linked,profile=profile,editable=include_project)
                 events.put(('ok',str(path)))
             except Exception as exc:events.put(('error',str(exc) or type(exc).__name__))
         threading.Thread(target=work,daemon=False).start()
@@ -107,23 +112,25 @@ def desktop(source=None):
     voice=tk.BooleanVar(value=False)
     tk.Checkbutton(base,text='Mix VTube Studio microphone vowels and volume with camera tracking',
         variable=voice,bg='#15191f',fg='#c1c9d5',selectcolor='#282f3b',activebackground='#15191f',
-        activeforeground='#ffffff').grid(row=12,columnspan=2,sticky='w',pady=(6,0))
+        activeforeground='#ffffff').grid(row=14,columnspan=2,sticky='w',pady=(6,0))
     def bridge():
         x=filedialog.askopenfilename(title='Connect a LayerPort bridge profile',filetypes=[('LayerPort bridge','LayerPort-bridge.json')])
         if not x:return
         import subprocess
         command=[sys.executable]+([] if getattr(sys,'frozen',False) else [str(Path(__file__).resolve())])
         subprocess.Popen(command+['--connect',x]+(['--voice'] if voice.get() else []),creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-    tk.Button(base,text='Connect Puppetstring to VTube Studio',command=bridge,relief='flat',bg='#343d4b',fg='white',cursor='hand2').grid(row=11,columnspan=2,sticky='ew',pady=(15,0),ipady=4)
+    tk.Button(base,text='Connect Puppetstring to VTube Studio',command=bridge,relief='flat',bg='#343d4b',fg='white',cursor='hand2').grid(row=13,columnspan=2,sticky='ew',pady=(15,0),ipady=4)
+    import launcher
+    tk.Button(base,text='Launcher settings',command=lambda:launcher.settings(root),bg='#343d4b',fg='white',relief='flat').grid(row=15,columnspan=2,sticky='ew',pady=(8,0),ipady=4)
     root.protocol('WM_DELETE_WINDOW',close);pump();root.mainloop()
     return 0
 
-def bridge_window(args):
+def bridge_window(args,root=None,apps=None):
     import tkinter as tk
     import contextlib,queue,threading
     import bridge
-    root=tk.Tk()
-    root.title('LayerPort Bridge')
+    root=root or tk.Tk()
+    root.title('LayerPort Launcher' if apps else 'LayerPort Bridge')
     root.configure(bg='#15191f',padx=24,pady=20)
     root.resizable(False,False)
     def line(txt,color='#c1c9d5',size=10):
@@ -149,28 +156,72 @@ def bridge_window(args):
             except Exception as ex:events.put('Bridge stopped. '+str(ex))
         events.put(None)
     def update():
+        if closing:return
         while not events.empty():
             msg=events.get()
             if msg is None:
-                stop.configure(text='Close')
+                state.set('Bridge stopped. See the log below.')
                 return
+            log(msg)
             if msg.startswith(('LayerPort Bridge','Note ','Voice mix enabled')):continue
             if 'lipsync input received' in msg:mic.set('Microphone lipsync received')
             elif msg.startswith('Voice data unavailable'):mic.set(msg)
             elif msg.startswith('Open VTube'):state.set('Waiting for VTube Studio. Enable Start API.')
             else:state.set(msg)
         root.after(100,update)
-    stop=tk.Button(root,text='Stop bridge',command=root.destroy,bg='#343d4b',fg='white',
-                   width=48,font=('Segoe UI',10),relief='flat',cursor='hand2',pady=5)
+    from tkinter.scrolledtext import ScrolledText
+    import launcher
+    session=launcher.Session()
+    logs=ScrolledText(root,width=78,height=14,bg='#0d1117',fg='#d7e4ef',font=('Consolas',9),wrap='word',state='disabled')
+    logs.pack(fill='both',expand=True,pady=(10,0))
+    def log(msg):
+        logs.configure(state='normal')
+        logs.insert('end',msg+'\n')
+        if int(logs.index('end-1c').split('.')[0])>800:logs.delete('1.0','101.0')
+        logs.see('end')
+        logs.configure(state='disabled')
+    closing=False
+    def finish(ticks=0):
+        pending=session.pending()
+        if not pending:
+            root.destroy()
+        elif ticks<25:
+            if ticks in (8,18):session.close()
+            root.after(200,finish,ticks+1)
+        else:
+            state.set('Still open. Check for a save prompt or tray icon.')
+            log('Please close manually: '+', '.join(pending))
+            stop.configure(state='normal',text='Close launcher',command=root.destroy)
+            root.protocol('WM_DELETE_WINDOW',root.destroy)
+    def shutdown():
+        nonlocal closing
+        if closing:return
+        closing=True
+        stop.configure(state='disabled')
+        state.set('Closing session...')
+        session.close()
+        finish()
+    stop=tk.Button(root,text='Close session' if apps else 'Stop bridge',command=shutdown,bg='#236455',fg='white',
+                   font=('Segoe UI',11,'bold'),relief='flat',cursor='hand2',pady=8)
     stop.pack(fill='x',pady=(15,0))
-    threading.Thread(target=worker,daemon=True).start()
-    root.after(100,update)
+    root.protocol('WM_DELETE_WINDOW',shutdown)
+    try:
+        if apps:session.start(apps,log)
+    except Exception as exc:
+        state.set('Startup failed. Close this session and check Launcher settings.')
+        log(str(exc))
+    else:
+        threading.Thread(target=worker,daemon=True).start()
+        root.after(100,update)
     root.mainloop()
     return 0
 
 def main():
     if sys.stdout is None:sys.stdout=open(os.devnull,'w')
     if sys.stderr is None:sys.stderr=open(os.devnull,'w')
+    if (getattr(sys,'frozen',False) and Path(sys.executable).stem.lower()=='layerport launcher') or sys.argv[1:2]==['--launch']:
+        import launcher
+        return launcher.launch()
     if sys.argv[1:2]==['--connect']:return bridge_window(sys.argv[2:])
     if sys.argv[1:2]==['--bridge']:
         import bridge

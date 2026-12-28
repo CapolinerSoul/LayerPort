@@ -4,6 +4,10 @@ LayerPort is an independent project by [CapolinerSoul](https://github.com/Capoli
 
 ## Software and formats
 
+- [PSD2Live contributors](https://github.com/tsunehimatoi/psd2live) for the [Cubism SDK target version table](https://github.com/tsunehimatoi/psd2live/blob/master/targets/cubism/src/main/kotlin/io/github/psd2live/targets/cubism/cmo3/format/Cmo3TargetVersion.kt) used to verify project metadata and the [physics field definitions](https://github.com/tsunehimatoi/psd2live/blob/master/targets/cubism/src/main/kotlin/io/github/psd2live/targets/cubism/Cmo3Physics.kt) consulted for editable pendulums.
+
+- [Stretchy Studio](https://github.com/MangoLion/stretchystudio) by Nguyen Phan, copyright 2026. [MIT license and notice](StretchyStudio-LICENSE.txt). LayerPort incorporates the [Python CAFF packer, constants and multi-mesh project example](https://github.com/MangoLion/stretchystudio/tree/master/docs/live2d-export/scripts) with adaptations for Inochi textures, parameters, meshes, masks and keyforms. The [JavaScript writer](https://github.com/MangoLion/stretchystudio/blob/master/src/io/live2d/cmo3writer.js) and [physics writer](https://github.com/MangoLion/stretchystudio/blob/master/src/io/live2d/cmo3/physics.js) also informed project metadata, warp serialization, coordinate handling and physics. [Live2D Cubism Web Framework](https://github.com/Live2D/CubismWebFramework/blob/develop/src/physics/cubismphysics.ts) was consulted for output scaling. Include the MIT notice with source and binaries.
+
 | Source and contributors | Use in LayerPort |
 | --- | --- |
 | [Inochi2D Project](https://github.com/Inochi2D/inochi2d), [Inochi Creator](https://github.com/Inochi2D/inochi-creator), [Inochi Session](https://github.com/Inochi2D/inochi-session) and [documentation](https://docs.inochi2d.com/) | Classic puppet containers, parameter conventions, mesh behavior and Session extension compatibility |
