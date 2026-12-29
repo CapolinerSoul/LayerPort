@@ -31,7 +31,7 @@ class Editable:
         self.size = 0
 
     def collect(self, r, k, axes, index, canvas, base, alpha, changes, depths,
-                exact, separate, hierarchy, reaches, affected, stack, masks, flag, blend):
+                exact, separate, hierarchy, reaches, affected, stack, masks, flag, blend, joint):
         n = r.parts[k]
         xy, z, _, tint, screen = base[k]
         origin = np.ceil(canvas)//2
@@ -112,6 +112,7 @@ class Editable:
             coords = points.copy()
             depth,visible = z,alpha
             offset = 0
+            active = []
             for name in selected:
                 j, stride = 0,1
                 for i in index[name]:
@@ -123,7 +124,11 @@ class Editable:
                 if name in depths:
                     depth += depths[name][j]
                 if name in changes and name not in separate:
+                    active.append((name,j))
                     coords += changes[name][j]*max(canvas)
+            combined = joint.lookup(active)
+            if combined is not None:
+                coords = combined + origin
             forms.append((keys,float(np.clip(visible,0,1)),stack.rank(k,depth),numbers((coords-offset_xy)/span)))
         self.expected['Mesh'+str(k)] = {i for key in set(depths)|set(opacity)|set(changes)
                                         for i in index[key]}

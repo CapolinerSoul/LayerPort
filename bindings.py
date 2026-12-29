@@ -53,6 +53,28 @@ def interpolate(x,keys,values):
             return values[j]+(values[j+1]-values[j])*(x-keys[j])/(upper-keys[j])
     return values[-1]
 
+CUSTOM_LIMIT=100
+HEAD_BONES={'BoneRotYaw':'Yaw','BoneRotPitch':'Pitch','BoneRotRoll':'Roll'}
+
+
+def share_inputs(rules,links,clips,groups):
+    """Share equal signal curves while retaining per-output smoothing in VTS."""
+    separate={'ParamMouthOpenY','ParamMouthForm','ParamMouthWidth','ParamCheekPuff'}
+    separate.update(key for group in groups for key in group)
+    separate.update(lane['target'] for clip in clips for lane in clip['lanes'])
+    owners={}
+    for link in links:
+        uid=link['OutputLive2D']
+        q=rules[uid]
+        if q['native'] or uid in separate or not ('source' in q or 'expression' in q):
+            continue
+        signature=json.dumps({k:v for k,v in q.items() if k not in ('input','dampen')},sort_keys=True)
+        owner=owners.setdefault(signature,uid)
+        if owner!=uid:
+            q['sharedWith']=owner
+            link['Input']=q['input']=rules[owner]['input']
+
+
 def build(r,axes,vt,profile=None,options=None):
     options=options or {}
     ext=extensions(r.path);port,pads=midi(profile)
@@ -69,8 +91,13 @@ def build(r,axes,vt,profile=None,options=None):
                 expr=b['expression'];fn=Expression(expr)
                 used.update(fn.channels)
                 rule={'expression':expr}
-            elif b['bindingType']=='RatioBinding' and b.get('sourceType')=='Blendshape' and b.get('sourceName'):
-                src=b['sourceName'];used.add(src)
+            elif b['bindingType']=='RatioBinding' and b.get('sourceName') and (
+                    b.get('sourceType')=='Blendshape' or
+                    (b.get('sourceType') in HEAD_BONES and b['sourceName'].lower()=='head')):
+                src=b['sourceName']
+                if b.get('sourceType') in HEAD_BONES:
+                    src='@VMC.Head.'+HEAD_BONES[b['sourceType']]
+                used.add(src)
                 ir=list(map(float,b['inRange']));out=list(map(float,b['outRange']))
                 if len(ir)!=2 or len(out)!=2 or ir[0]==ir[1]:raise ValueError('invalid range')
                 rule=dict(source=src,inRange=ir,outRange=out,inverse=bool(b.get('inverse')))
@@ -98,7 +125,6 @@ def build(r,axes,vt,profile=None,options=None):
                     threshold=float(t.get('playThresholdValue',.5)),step=float(anim['timestep']),
                     length=int(anim['length']),lanes=lanes))
     if not rules:raise ValueError('No supported Session bindings. Export a standard VTube Studio rig instead.')
-    if len(rules)>100:raise ValueError('Over 100 linked outputs. Reduce the Session bindings before transfer.')
     native=copy.deepcopy(vt['ParameterSettings'])
     old={x['OutputLive2D']:x for x in native if x.get('OutputLive2D')}
     # Keep native tracking for compatible one-to-one inputs. Shared inputs and
@@ -139,6 +165,12 @@ def build(r,axes,vt,profile=None,options=None):
         links.append(row)
         rule.update(input=inp,native=native_ok,low=il,high=ih,neutral=il+(default-lo)*(ih-il)/(hi-lo),
             minimum=lo,maximum=hi,default=default,keys=a['sourceKeys'],values=a['targetKeys'])
+    if sum(not q['native'] for q in rules.values())>CUSTOM_LIMIT:
+        share_inputs(rules,links,clips,options.get('exclusiveGroups',[]))
+    custom={q['input'] for q in rules.values() if not q['native']}
+    if len(custom)>CUSTOM_LIMIT:
+        raise ValueError(f'{len(custom)} distinct custom inputs after sharing. VTube Studio allows 100 per plugin. '
+                         'Reduce independent signals in Session or export the rig without Session bindings.')
     vt['ParameterSettings']=links+[t for t in native if t.get('OutputLive2D') not in rules]
     for pad in pads:pad['linked']=pad['channel'] in used
     result=dict(version=1,model=Path(vt['FileReferences']['Model']).name,port=port,apiPort=8001,
@@ -160,7 +192,9 @@ def transfer(r,axes,stage,name,profile=None,options=None):
     write(stage/'LayerPort-native.json',original)
     write(stage/'LayerPort-bridge.json',config)
     write(file,vt)
-    return dict(linked=len(config['rules']),midi=config['pads'],skipped=config['skipped'],
+    return dict(linked=len(config['rules']),
+                customInputs=len({v['input'] for v in config['rules'].values() if not v['native']}),
+                sharedOutputs=sum('sharedWith' in v for v in config['rules'].values()),midi=config['pads'],skipped=config['skipped'],
                 tracking=vt['ParameterSettings'],clips=len(config['clips']))
 
 class Engine:
@@ -215,5 +249,7 @@ class Engine:
     def packet(self,signals,seconds):
         frame=self.frame(signals,seconds)
         for k,q in self.cfg['rules'].items():
+            if 'sharedWith' in q:continue
+            if q.get('source','').startswith('@VMC.Head.') and q['source'] not in signals:continue
             t=clamp((frame[k]-q['minimum'])/(q['maximum']-q['minimum']))
             yield {'id':q['input'],'value':q['low']+t*(q['high']-q['low'])}

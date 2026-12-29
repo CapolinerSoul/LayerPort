@@ -1,6 +1,6 @@
 """Sample independent source parameter grids including hidden geometry."""
 from engine import Rig,evaluate,pts
-import itertools,hashlib,json,time
+import itertools,hashlib,json,time,math
 from pathlib import Path
 import numpy as np
 
@@ -33,7 +33,13 @@ def refine_rotations(r,samples):
                if b['param_name']=='transform.r.z' and b.get('interpolate_mode')!='Nearest']
         if not turns:
             continue
-        steps=np.clip(np.ceil(np.max(turns,axis=0)/.23),1,32).astype(int)
+        # Extra samples matter most where a long arc also stretches the mesh.
+        # Refining every small turn can displace other axes from the key budget.
+        rotating={b['node'] for b in p['bindings'] if b['param_name']=='transform.r.z'}
+        coupled=any(b['node'] in rotating and b['param_name'] in ('transform.s.x','transform.s.y','deform')
+                    for other in r.params.values() if other is not p for b in other['bindings'])
+        step=.105 if coupled and np.max(np.sum(turns,axis=1))>=math.pi else .23
+        steps=np.clip(np.ceil(np.max(turns,axis=0)/step),1,64 if step<.23 else 32).astype(int)
         if any(b.get('interpolate_mode')=='Nearest' for b in p['bindings']):
             # Odd counts preserve every original nearest-neighbour switch midpoint.
             steps+=1-steps%2

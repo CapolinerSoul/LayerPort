@@ -1,4 +1,8 @@
-# LayerPort 0.4.0
+# LayerPort 0.4.1
+
+This update reads nested control folders and recognizes extra head, gaze, mouth and blink labels. Joint keyforms sample interacting rotation, scale and deformation controls together within the mesh key budget. Parent warps and poses between keys remain approximations.
+
+The bridge reads head rotation from VMC bone messages when the original Session binding uses the Head bone. If a tracker sends only blendshapes, use VTube Studio face tracking for those axes. On large profiles, equivalent signals can share one custom input while each Live2D output keeps its own smoothing. The export report lists customInputs and sharedOutputs. VTube Studio limits a plugin to 100 custom parameters across models. Native tracking inputs do not count. For profiles above the limit after sharing, reduce the number of distinct signals or export just the rig. See the [official API reference](https://github.com/DenchiSoft/VTubeStudio#creating-custom-parameters).
 
 [Changelog](CHANGELOG.md)  ·  [Download for Windows x64](https://github.com/CapolinerSoul/LayerPort/releases/latest)  ·  [Setup guide](https://capolinersoul.github.io/LayerPort/)  ·  [Credits and dependencies](CREDITS.md)  ·  [GPL-3.0-only](LICENSE)
 

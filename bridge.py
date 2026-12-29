@@ -1,7 +1,7 @@
 """Puppetstring (loopback VMC) to VTube Studio public plugin API."""
 from pathlib import Path
 import socket,struct,sys,time,json,math,os,secrets,argparse
-from bindings import Engine,varname
+from bindings import Engine,varname,CUSTOM_LIMIT
 from version import VERSION
 from websockets.sync.client import connect
 from websockets.exceptions import ConnectionClosed,InvalidHandshake,InvalidStatus
@@ -21,12 +21,28 @@ def parse_osc(blob,depth=0):
             yield from parse_osc(blob[pos:pos+size],depth+1)
             pos+=size
         return
-    if not blob.startswith(b'/VMC/Ext/Blend/Val\0'):return
+    bone=blob.startswith(b'/VMC/Ext/Bone/Pos\0')
+    if not bone and not blob.startswith(b'/VMC/Ext/Blend/Val\0'):return
     def string(pos):
         end=blob.index(b'\0',pos)
         return blob[pos:end].decode('utf-8'),(end+4)&~3
     try:
         _,pos=string(0);fmt,pos=string(pos)
+        if bone:
+            if fmt!=',sfffffff':return
+            name,pos=string(pos)
+            if name.lower()!='head':return
+            x,y,z,w=struct.unpack_from('>7f',blob,pos)[3:]
+            length=math.hypot(x,y,z,w)
+            if not math.isfinite(length) or length<1e-8:return
+            x,y,z,w=(v/length for v in (x,y,z,w))
+            # VMC uses Unity quaternions. Recover the signed Z-X-Y angles.
+            pitch=math.asin(max(-1.,min(1.,2*(w*x-y*z))))
+            yaw=math.atan2(2*(w*y+x*z),1-2*(x*x+y*y))
+            roll=math.atan2(2*(w*z+x*y),1-2*(x*x+z*z))
+            for axis,a in zip(('Yaw','Pitch','Roll'),(yaw,pitch,roll)):
+                yield '@VMC.Head.'+axis,math.degrees(a)
+            return
         if fmt not in (',sf',',sd',',si'):return
         key,pos=string(pos);value=struct.unpack_from('>'+fmt[-1],blob,pos)[0]
         if 0<len(key)<=130 and math.isfinite(value) and abs(value)<=1000000:
@@ -78,19 +94,28 @@ class Client:
                 and (not profile.get('modelID') or model.get('modelID')==profile['modelID']))
     def register(self,config):
         for k,q in config['rules'].items():
-            if q['native']:continue
+            if q['native'] or 'sharedWith' in q:continue
             self.call('ParameterCreation',dict(parameterName=q['input'],explanation='LayerPort Session input for '+k,
                 min=q['low'],max=q['high'],defaultValue=q['neutral']))
 
 def load_config(path):
     if path.stat().st_size>4000000:raise ValueError('Profile too large')
     cfg=json.loads(path.read_text(encoding='utf-8-sig'))
-    if cfg.get('version')!=1 or not 1<=len(cfg['rules'])<=100:raise ValueError('Invalid LayerPort bridge profile')
+    if cfg.get('version')!=1 or not 1<=len(cfg['rules'])<=4096:raise ValueError('Invalid LayerPort bridge profile')
     if not 1024<=cfg['port']<=65535:raise ValueError('Choose an unprivileged VMC port')
     for k,q in cfg['rules'].items():
-        if (q['input'] not in NATIVE if q['native'] else q['input']!=varname(k)):raise ValueError('Unknown plugin channel')
+        owner=q.get('sharedWith',k)
+        if 'sharedWith' in q:
+            main=cfg['rules'].get(owner)
+            if not main or 'sharedWith' in main or q['native'] or main['input']!=q['input']:
+                raise ValueError('Invalid shared input')
+            if {a:b for a,b in q.items() if a not in ('sharedWith','dampen')}!={a:b for a,b in main.items() if a!='dampen'}:
+                raise ValueError('Incompatible shared input')
+        if (q['input'] not in NATIVE if q['native'] else q['input']!=varname(owner)):raise ValueError('Unknown plugin channel')
         if not q['minimum']<q['maximum'] or not all(math.isfinite(q[x])and abs(q[x])<=1000000 for x in ('low','high','neutral')):
             raise ValueError('Invalid signal range')
+    if len({q['input'] for q in cfg['rules'].values() if not q['native']})>CUSTOM_LIMIT:
+        raise ValueError('VTube Studio custom input limit exceeded')
     return cfg
 
 
@@ -134,7 +159,7 @@ def pump(api,cfg,udp,limit=None,voice=False):
     next_voice=0.;levels={};announced=False
     engine=Engine(cfg);start=time.monotonic();next_check=0;attached=None;registered=False
     signals={};last={};active=None;seen=set();sent=0;warnings=set();allowed=set(cfg['channels'])
-    face={k for k in allowed if k.lower().startswith(('pshead','ftmouth','psmascot','eyeblink','jawopen'))}
+    face={k for k in allowed if k.lower().startswith(('@vmc.head.','pshead','ftmouth','psmascot','eyeblink','jawopen'))}
     while limit is None or sent<limit:
         now=time.monotonic()
         if now>=next_check:

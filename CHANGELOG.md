@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-29
+
+- Read nested parameter folders and recognize additional head, eye and mouth controls.
+- Sample combined mesh transforms for runtime and editable projects and refine rotation arcs.
+- Import VMC head rotation bindings and share equivalent bridge inputs on large rigs while preserving per-output smoothing.
+
 ## [0.4.0] - 2026-12-28
 
 - Added LayerPort Launcher.exe with local app and bridge settings, direct Puppetstring tracking-only startup, integrated logs, optional voice mixing and one-click shutdown. Existing apps stay open.

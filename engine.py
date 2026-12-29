@@ -46,7 +46,13 @@ class Rig:
             self.nodes[k]=n
             self.parents[k]=p['uuid'] if p else None
         self.params={}
-        for p in self.j.get('param') or []:
+        def leaves(items):
+            for item in items:
+                if 'groupUUID' in item and 'axis_points' not in item:
+                    yield from leaves(item.get('children') or [])
+                else:
+                    yield item
+        for p in leaves(self.j.get('param') or []):
             name=p['name'].strip('\0') or 'Control'
             if name in self.params:name+=' '+str(p['uuid'])
             if name in self.params:raise ValueError("Duplicate parameter ID and name")

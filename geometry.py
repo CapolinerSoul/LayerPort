@@ -81,21 +81,61 @@ def fit_grid(neutral,delta,ppu,detail=7):
     if detail==7 and (err>.35 or np.max(abs(dev))*ppu>3.0):return fit_grid(neutral,delta,ppu,19)
     return start,span,int(ny),int(nx),forms,err
 
-def reach_fit(r,k,v,changes,driver,second,parent,axes,index,ppu):
-    """Sample the parent displacement along the limb's travel, including hidden poses."""
+def parameter_branch(r,k,names):
+    """Keep all resting influences along the mesh's parent chain."""
     from types import SimpleNamespace
-    from engine import evaluate
-    from sampler import coords
     lineage=r.lineage(k)
     children=[]
     for node in lineage:
         children=[dict(r.nodes[node],children=children)]
-    params={}
+    controls={}
     for name,p in r.params.items():
-        bindings=[b for b in p['bindings'] if b['node'] in lineage]
-        if bindings or name in (driver,parent,second):
-            params[name]=dict(p,bindings=bindings)
-    branch=SimpleNamespace(j={'nodes':children[0]},params=params)
+        local=[b for b in p['bindings'] if b['node'] in lineage]
+        if local or name in names:
+            controls[name]=dict(p,bindings=local)
+    return SimpleNamespace(j={'nodes':children[0]},params=controls)
+
+
+class JointPoses:
+    """Sample the source when local displacement depends on another keyed axis."""
+    def __init__(self,r,k,axes,index,changes,affected):
+        from sampler import coords
+        self.r,self.k=r,k
+        self.branch=None
+        self.keys={}
+        self.nonlinear=set()
+        self.cache={}
+        for node in r.lineage(k):
+            for name,b in affected[node]:
+                kind=b['param_name']
+                if kind in ('transform.r.z','transform.s.x','transform.s.y') or (
+                    kind=='deform' and r.nodes[node]['type']=='MeshGroup'):
+                    self.nonlinear.add(name)
+        for name in changes:
+            rows=[axes[i]['sourceKeys'][::-1] if axes[i]['reverse'] else axes[i]['sourceKeys']
+                  for i in index[name]]
+            default=r.params[name]['defaults']
+            self.keys[name]=[None if np.allclose(v,default[:len(v)],rtol=0,atol=1e-7)
+                             else v+[0.]*(2-len(v)) for v in coords(rows)]
+
+    def lookup(self,selected):
+        from engine import evaluate
+        key=tuple((name,j) for name,j in selected if self.keys[name][j] is not None)
+        if len(key)<2 or not any(name in self.nonlinear for name,j in key):
+            return None
+        if key not in self.cache:
+            if self.branch is None:
+                self.branch=parameter_branch(self.r,self.k,self.keys)
+            pose={name:self.keys[name][j] for name,j in key}
+            self.cache[key]=evaluate(self.branch,pose)[self.k][0]
+        return self.cache[key]
+
+
+def reach_fit(r,k,v,changes,driver,second,parent,axes,index,ppu):
+    """Sample the parent displacement along the limb's travel, including hidden poses."""
+    from engine import evaluate
+    from sampler import coords
+    branch=parameter_branch(r,k,(driver,parent,second))
     def keys(name):
         return [p+[0.]*(2-len(p)) for p in coords([axes[i]['sourceKeys'][::-1] if axes[i]['reverse'] else axes[i]['sourceKeys']
                        for i in index[name]])]
@@ -194,6 +234,16 @@ def compile_model(r,samples,texture,overrides,settings,editor=None):
             for a in changes:
                 if a not in exact and transform_rank(a)==1:
                     exact.append(a);size*=len(grids[a])
+        # A narrow, independently deformed accessory with its own depth switch
+        # cannot extrapolate a parent head warp reliably over a large rotation.
+        pinned=set()
+        if travel and depths[k] and len(v)<=160 and any(transform_rank(a)==1 for a in exact):
+            for a,binding in affected[k]:
+                if (a in changes and a not in exact and transform_rank(a)==2
+                        and binding['param_name']=='deform' and size*len(grids[a])<=900):
+                    exact.append(a)
+                    size*=len(grids[a])
+                    pinned.add(a)
         fitted={}
         def priority(a):
             rank=transform_rank(a)
@@ -210,6 +260,12 @@ def compile_model(r,samples,texture,overrides,settings,editor=None):
             if not precise and rank<2 and len(changes)>1:continue
             if not precise and rank==2 and exact:continue
             cap=max(500,budget) if travel else budget
+            # A dense turn must stay inside the translation axes. Otherwise
+            # the parent warp also rotates the translation about the origin.
+            if travel and len(grids[name])>32 and any(
+                b['node']==k and b['param_name']=='transform.r.z'
+                for b in r.params[name]['bindings']):
+                cap=max(cap,min(900,360000//len(v)))
             if precise:cap=max(cap,min(1800,560000//len(v)))
             if not exact or (size*len(grids[name])<=cap and sum(len(index[a])for a in exact)+len(index[name])<=(5 if precise else 4)):
                 exact.append(name);size*=len(grids[name])
@@ -219,7 +275,7 @@ def compile_model(r,samples,texture,overrides,settings,editor=None):
         # even if that same parameter must key the mesh's draw order.
         separate = {a for a in depths[k] if a in changes and transform_rank(a)<3 and len(changes)>1}
         if any(transform_rank(a)==3 and a not in exact for a in changes):
-            separate.update(a for a in exact if a in changes and transform_rank(a)==2)
+            separate.update(a for a in exact if a in changes and a not in pinned and transform_rank(a)==2)
         def hierarchy(name):
             return -1 if axes[index[name][0]]['id']=='ParamBodyXMove' else transform_rank(name)
         reaches={}
@@ -238,12 +294,16 @@ def compile_model(r,samples,texture,overrides,settings,editor=None):
             parent=w.warp(parent,bindings(name),(forms-lo)/span,rows,cols)
             lo,span=low,scale
             if err>.15:errors.append([int(k),name,round(err,3)])
+        joint=JointPoses(r,k,axes,index,changes,affected)
         bands=[m for name in exact for m in bindings(name)]
         forms=[]
         for ix in itertools.product(*[range(len(grids[a])) for a in exact[::-1]]):
-            geom=v.copy();depth=z
+            active=[(a,j) for a,j in zip(exact,ix[::-1]) if a in changes and a not in separate]
+            combined=joint.lookup(active)
+            geom=v.copy() if combined is None else combined/ppu
+            depth=z
             for name,j in zip(exact,ix[::-1]):
-                if name in changes and name not in separate:geom+=changes[name][j]
+                if combined is None and name in changes and name not in separate:geom+=changes[name][j]
                 if name in depths[k]:depth+=depths[k][name][j]
             forms.append((alpha,stack.rank(k,depth),(geom-lo)/span))
         masks=n.get('masks',[])
@@ -256,8 +316,8 @@ def compile_model(r,samples,texture,overrides,settings,editor=None):
         page,uv=texture[k]
         if editor is not None:
             editor.collect(r,k,axes,index,(width,height),base,alpha,changes,depths[k],exact,separate|set(reaches),hierarchy,reaches,
-                           affected,stack,[byid[m['source']] for m in masks],flag,blend)
+                           affected,stack,[byid[m['source']] for m in masks],flag,blend,joint)
         w.drawable('Mesh'+str(k),parent,bands,forms,page,uv,tris(n),flag,[byid[m['source']]for m in masks])
-        plan.append(dict(id='Mesh'+str(k),name=n['name'].strip(chr(0)),blend=blend,masks=[int(m['source']) for m in masks],composites=[int(i) for i,z in stack.groups[k]],direct=[a for a in exact if a not in separate],warps=[a for a in changes if a not in exact or a in separate]))
+        plan.append(dict(jointSamples=len(joint.cache),id='Mesh'+str(k),name=n['name'].strip(chr(0)),blend=blend,masks=[int(m['source']) for m in masks],composites=[int(i) for i,z in stack.groups[k]],direct=[a for a in exact if a not in separate],warps=[a for a in changes if a not in exact or a in separate]))
     return w.encode(),axes,dict(canvas=[width,height],ppu=ppu,parts=plan,drawables=len(ids),parameters=len(axes),deformers=len(w.s[11]),
         warpGrids=len(w.s[19]),keyforms=len(w.s[68]),approximations=issues,warpResiduals=sorted(errors,key=lambda x:-x[-1]))

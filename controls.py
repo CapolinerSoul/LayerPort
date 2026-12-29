@@ -15,7 +15,13 @@ def semantic(name,n):
       'mouthshape':('ParamMouthForm','ParamMouthOpenY'),'mouth':('ParamMouthForm','ParamMouthOpenY'),
       'puffexpression':('ParamPuffForm','ParamPuffOpen'),
       'eyemove':('ParamEyeBallX','ParamEyeBallY'),'eyeball':('ParamEyeBallX','ParamEyeBallY')}
+    for stem in ('head','face'):
+        for suffix in ('xy','yawpitch','rotationxy','anglesxy','anglexy'):
+            both[stem+suffix]=('ParamAngleX','ParamAngleY')
     if n==2 and t in both:return both[t]
+    if n==2 and t in ('bodyxy','bodyrotationxy','bodyanglesxy'):
+        return ['ParamBodyAngleX','ParamBodyAngleY']
+
     if n==2 and 'eye' in t and ('move' in t or 'gaze' in t):
         side='L' if 'left' in t else 'R' if 'right'in t else ''
         return ['ParamEyeBall'+side+x for x in 'XY']
@@ -25,14 +31,31 @@ def semantic(name,n):
             'blinkleft':'EyeLOpen','blinkright':'EyeROpen','leyeopen':'EyeLOpen','reyeopen':'EyeROpen',
             'lbrow':'BrowLForm','rbrow':'BrowRForm','lbrowup':'BrowLY','rbrowup':'BrowRY',
             'cheekpuff':'CheekPuff','puffwidth':'PuffWidth','flameup':'FlameOn','jacket':'Jacket'}
+    if n==2 and 'eye' in t and t.endswith('xy') and ('left' in t or 'right' in t):
+        side='L' if 'left' in t else 'R'
+        return ['ParamEyeBall'+side+x for x in 'XY']
+    single.update({'headtilt':'AngleZ','facetilt':'AngleZ','faceroll':'AngleZ',
+                   'faceyaw':'AngleX','facepitch':'AngleY','breathe':'Breath',
+                   'jawopen':'MouthOpenY','mouthjawopen':'MouthOpenY'})
+    for side,letter in [('left','L'),('right','R')]:
+        for label in ('eye'+side+'open',side+'eyeopen','eyeopen'+side,'eye'+letter.lower()+'open'):
+            single[label]='Eye'+letter+'Open'
     if n==1 and t in single:return ['Param'+single[t]]
     s=''.join(re.findall('[a-zA-Z0-9]+',name))[:42] or 'Control'
     return ['Param'+s+('XY'[i] if n>1 else '') for i in range(n)]
 
 def schema(r,overrides):
     axes=[];index={};used=set()
+    # Prefer an explicit form/open pair over a secondary jaw or viseme.
+    paired=any(token(k) in ('mouthopenemotion','mouthopenform','mouthformopen','mouthshape','mouth')
+               and len(grid(v))==2 for k,v in r.params.items())
     for name,p in r.params.items():
         rows=grid(p);ids=semantic(name,len(rows));index[name]=[]
+        if len(rows)==2 and token(name) in ('mouthopenemotion','mouthopenform','mouthformopen'):
+            form=0 if p['min'][0]<0<=p['min'][1] else 1 if p['min'][1]<0<=p['min'][0] else int(token(name)!='mouthformopen')
+            ids=['ParamMouthForm','ParamMouthOpenY'][::1-2*form]
+        if paired and token(name) in ('jawopen','mouthjawopen'):
+            ids=['ParamJawOpen']
         # A one-dimensional gaze may drive either axis. Use the translations
         # to disambiguate it and leave ambiguous controls unassigned.
         t=token(name)
